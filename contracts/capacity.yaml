@@ -1,0 +1,117 @@
+# tier: CORE (keys marked "tier: STRETCH" are built only if the 14:45 checkpoint is green)
+# Fairy Lines capacity contract. Data only, no code.
+# Part 1: rider-capacity proxy per vehicle, carried over from docs/SPEC.md section 3 (Modelled: Capacity).
+# Part 2: Snowdrift constants. The engine is specified in contracts/components.md, section 7.3.
+# The compute pool (2 processes) and the rate limits are in contracts/openapi.yaml (info.description).
+# Sources of the capacity figures: docs/SOURCES.md.
+
+tier: CORE
+
+rider_capacity:
+  proxy: true
+  note: "The twin counts trams, never people. Where a rider figure is needed it is bandwidth: scheduled vehicles per hour x vehicle capacity, in places per hour past a point. Every number built from this table carries the MODELLED chip."
+  standard: 'Per vehicle at ROPID "standard 100 %".'
+  by_route_type:
+    - gtfs_route_type: 0
+      mode: tram
+      capacity: 138
+      unit: per vehicle
+      as_printed: "138"
+      proxy: false
+      source: "ROPID tram standard (KT8/14T/15T and 2×T3) [src-16]"
+    - gtfs_route_type: 3
+      mode: bus
+      capacity: 60
+      unit: per vehicle
+      as_printed: "60"
+      proxy: false
+      source: "ROPID 2016 occupancy test, standard 12 m low-floor bus (SdN) [src-18]"
+    - gtfs_route_type: 11
+      mode: trolleybus
+      capacity: 90
+      unit: per vehicle
+      as_printed: "90"
+      proxy: true
+      source: "same test, 18 m articulated class (KbN), proxy"
+    - gtfs_route_type: 1
+      mode: metro
+      capacity: 1270
+      unit: per train
+      as_printed: "1,270 per train"
+      proxy: true
+      source: '5 cars × 254 (DPP 81-71M "Kapacita vozidla"), proxy'
+    - gtfs_route_type: 2
+      mode: rail
+      capacity: 300
+      unit: per train
+      as_printed: "300 per train"
+      proxy: true
+      source: "proxy [UNKNOWN]"
+    - gtfs_route_type: 4
+      mode: ferry
+      capacity: 50
+      unit: per vehicle
+      as_printed: "50"
+      proxy: true
+      source: "proxy [UNKNOWN]"
+    - gtfs_route_type: 7
+      mode: funicular
+      capacity: 100
+      unit: per vehicle
+      as_printed: "100"
+      proxy: true
+      source: "proxy [UNKNOWN]"
+
+snowdrift:
+  tier: CORE
+  modelled: true
+  note: "A deterministic time-stepped queue over all tram trips of the day, timetable shifted by live delay. Every output carries the MODELLED chip. Observed standing trams are drawn separately."
+  spacing_m: {value: 35, unit: m per tram, tag: MODELLED}
+  storage:
+    rule: "storage = floor(length_m / 35), minimum 1"
+    min_trams: 1
+    entry_rule: "A tram enters an edge only if the edge is not blocked and holds fewer than storage trams."
+  step_s: 10
+  frame_every_s: 60
+  horizon_min: 60
+  discharge:
+    applies: "Only on the blocked edge, from release until its queue is empty."
+    core:
+      tier: CORE
+      rule: "1.5 x scheduled peak flow of the blocked edge"
+      factor: 1.5
+      tag: MODELLED
+      peak_flow_note: "Contract choice: scheduled peak flow = the highest of the edge's 24 hourly trams_per_h values in the segment graph for that service date."
+    stretch:
+      tier: STRETCH
+      stretch_row: S7
+      rule: "observed p95 flow of the edge, from the lake; replaces the CORE rate where it exists"
+  forecast_runs:
+    core:
+      tier: CORE
+      rule: "The forecast of a live jam is made once, at t_detect."
+    stretch:
+      tier: STRETCH
+      stretch_row: S0c
+      rule: "The forecast is run again every 60 s for an open live jam."
+      rerun_every_s: 60
+    live_jam_inputs: {blocked_edges: "[jam_key]", block_min: 30, t0: "t_detect", delays: "the poller's latest delays at t_detect, or {} for a past (featured) jam", frames_plus_min: [0, 10, 20, 30]}
+    live_jam_example: {blocked_edges: ["U163Z2P>U237Z1P"], block_min: 30, t0: 1796820300, delays: {"22_1043_261201": 90}, frames_plus_min: [0, 10, 20, 30]}
+    live_jam_note: "The ForecastFrames are frames 0, 10, 20, 30 of one snowdrift() run with these inputs. The call is sim.jam_forecast(jam_key, t_detect, graph, trips, delays) (contracts/module-interfaces.md)."
+  one_run_s: {value: 0.3, unit: s, tag: "MEASURED 3 Dec 2026, on a laptop, a test version"}
+  outputs:
+    frame_fields: [held, edges, lines, queue_m]
+    forecast_frames_plus_min: [0, 10, 20, 30]
+    closure_frames: 61
+    closure_block_minutes: [10, 20, 30, 60]
+  frame_definitions: {held: "trams waiting to enter a blocked or full edge, e.g. 7", edges: "edges with at least one waiting tram, e.g. [\"U163Z2P>U237Z1P\"]", lines: "lines of the held trams, e.g. [\"18\",\"22\"]", queue_m: "held x 35 m, e.g. 245"}
+  acceptance:
+    null_test: "The same run with no block returns 0 added delay."
+    storage_test: "Storage is never exceeded on any edge in any frame."
+    repeat_test: "The same input gives byte-identical output."
+  stretch_outputs:
+    tier: STRETCH
+    stretch_row: S6
+    ladder_minutes: [10, 20, 30, 60]
+    ladder: 'The ladder "if cleared in 10/20/30/60 min".'
+    model_vs_observed: 'The line "model {n}, observed {m}". The forecast greys out when the two differ by more than max(2, 40 %).'

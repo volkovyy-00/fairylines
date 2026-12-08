@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "lake.json",
+  "title": "Fairy Lines lake tables (the recorder's Parquet files and manifest)",
+  "tier": "CORE",
+  "description": "Tier: CORE. This file is the single source for the lake shapes. How the lake is filled and uploaded: docs/PRE-DAY.md. Column types are those of the recorder's real Parquet files (DESCRIBE on one hour of each table); they are never typed from memory. Status on 3 Dec 2026: stop_updates and alerts, names and types MEASURED on the lake; positions, names MEASURED and types UNMEASURED; manifest, key names MEASURED and value types UNMEASURED except first_ts and last_ts. The Parquet type of each measured column is in x-parquet-type. Nullability was not measured for any column, so the JSON types below still allow null where the old contract did. Lake layout (MEASURED 3 Dec 2026): positions/, stop_updates/, alerts/, _stats/, manifest.json. Storage is UTC: dt and h partitions, snapshot_ts, vehicle_ts and the manifest timestamps. snapshot_ts and vehicle_ts are epoch seconds (MEASURED 3 Dec 2026). Every example value is a placeholder: example, not real data.",
+  "x-types-status": {
+    "positions": "column names MEASURED 3 Dec 2026; column types UNMEASURED: confirm against the lake",
+    "stop_updates": "column names and types MEASURED 3 Dec 2026 on the lake",
+    "alerts": "column names and types MEASURED 3 Dec 2026 on the lake",
+    "_stats": "the folder exists (MEASURED 3 Dec 2026); columns UNMEASURED; no app component reads it",
+    "manifest": "key names MEASURED 3 Dec 2026; first_ts and last_ts format MEASURED; other value types UNMEASURED"
+  },
+  "x-id-formats": {
+    "status": "MEASURED 3 Dec 2026 on the lake. These show the form of an id only. They are not event facts.",
+    "route_id": "Looks like L12: the letter L and the line number.",
+    "stop_id": "Looks like U1019Z1P.",
+    "trip_id": "Looks like 12_21730_261019."
+  },
+  "$defs": {
+    "PositionsRow": {
+      "title": "lake/positions/dt=YYYY-MM-DD/h=HH.parquet",
+      "description": "One row per (vehicle_id, vehicle_ts). Column names MEASURED 3 Dec 2026. The live poller decodes each poll into exactly these columns.",
+      "x-status": "column names MEASURED 3 Dec 2026; column types UNMEASURED: confirm against the lake",
+      "x-columns": [
+        "snapshot_ts", "vehicle_id", "trip_id", "route_id", "start_date",
+        "lat", "lon", "bearing", "speed", "current_stop_sequence",
+        "vehicle_ts", "raw_file", "dt"
+      ],
+      "x-key": ["vehicle_id", "vehicle_ts"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "snapshot_ts", "vehicle_id", "trip_id", "route_id", "start_date",
+        "lat", "lon", "bearing", "speed", "current_stop_sequence",
+        "vehicle_ts", "raw_file", "dt"
+      ],
+      "properties": {
+        "snapshot_ts": { "type": ["integer", "number"], "description": "Epoch seconds, UTC (MEASURED 3 Dec 2026). The time of the poll that saw the row. min(snapshot_ts) over the lake is the start of the recording (first_ts)." },
+        "vehicle_id": { "type": "string", "description": "Prefix gives the mode: service-0- tram, service-3- bus, service-11- trolleybus, metro- and train- are display only." },
+        "trip_id": { "type": ["string", "null"], "description": "Can be empty (no trip id = not in service). Form: see x-id-formats." },
+        "route_id": { "type": ["string", "null"], "description": "Form: see x-id-formats." },
+        "start_date": { "type": ["string", "null"], "description": "Service date of the trip. Format UNMEASURED: confirm against the lake." },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "bearing": { "type": ["number", "null"] },
+        "speed": { "type": ["number", "null"], "description": "Empty for trams (MEASURED 2 Dec 2026, one day). Never used by the detector." },
+        "current_stop_sequence": { "type": ["integer", "null"], "description": "The last stop passed (SOURCED: Golemio). Can be null (MEASURED 2 Dec 2026: sometimes empty)." },
+        "vehicle_ts": { "type": ["integer", "number"], "description": "Epoch seconds, UTC (MEASURED 3 Dec 2026). The vehicle's own fix time. A fresh fix is a row whose vehicle_ts is newer than the last one for that vehicle." },
+        "raw_file": { "type": "string", "description": "Name of the raw file the row was decoded from." },
+        "dt": { "type": "string", "description": "UTC date partition, YYYY-MM-DD." }
+      }
+    },
+    "StopUpdatesRow": {
+      "title": "lake/stop_updates/dt=YYYY-MM-DD/h=HH.parquet",
+      "description": "Stop-level delays. A delay for a stop not yet reached is a forecast, not an observation.",
+      "x-status": "column names and types MEASURED 3 Dec 2026 on the lake; nullability UNMEASURED",
+      "x-columns": [
+        "snapshot_ts", "trip_id", "start_date", "route_id", "stop_sequence",
+        "stop_id", "arr_delay_s", "dep_delay_s", "raw_file", "dt"
+      ],
+      "x-parquet-types": {
+        "snapshot_ts": "BIGINT",
+        "trip_id": "VARCHAR",
+        "start_date": "VARCHAR",
+        "route_id": "VARCHAR",
+        "stop_sequence": "INTEGER",
+        "stop_id": "VARCHAR",
+        "arr_delay_s": "INTEGER",
+        "dep_delay_s": "INTEGER",
+        "raw_file": "VARCHAR",
+        "dt": "DATE"
+      },
+      "type": "object",
+      "properties": {
+        "snapshot_ts": { "type": "integer", "x-parquet-type": "BIGINT", "description": "Poll time, epoch seconds, UTC." },
+        "trip_id": { "type": ["string", "null"], "x-parquet-type": "VARCHAR", "description": "Form: see x-id-formats." },
+        "start_date": { "type": ["string", "null"], "x-parquet-type": "VARCHAR", "description": "Service date of the trip. A string, not a date." },
+        "route_id": { "type": ["string", "null"], "x-parquet-type": "VARCHAR", "description": "Form: see x-id-formats." },
+        "stop_sequence": { "type": ["integer", "null"], "x-parquet-type": "INTEGER" },
+        "stop_id": { "type": ["string", "null"], "x-parquet-type": "VARCHAR", "description": "Form: see x-id-formats." },
+        "arr_delay_s": { "type": ["integer", "null"], "x-parquet-type": "INTEGER", "description": "Arrival delay in seconds." },
+        "dep_delay_s": { "type": ["integer", "null"], "x-parquet-type": "INTEGER", "description": "Departure delay in seconds." },
+        "raw_file": { "type": ["string", "null"], "x-parquet-type": "VARCHAR", "description": "Name of the raw file the row was decoded from." },
+        "dt": { "type": "string", "format": "date", "x-parquet-type": "DATE", "description": "UTC date partition." }
+      }
+    },
+    "AlertsRow": {
+      "title": "lake/alerts/dt=YYYY-MM-DD/h=HH.parquet",
+      "description": "Official alerts from the alerts feed. alerts.snapshot_ts is the only source of official-alert times. There is no rss table. The table is not one row set per 60 s poll: on dt=2026-12-02 it held 109 distinct snapshot_ts (182 rows, 48 alerts) (MEASURED 3 Dec 2026). The recorder polls the alerts feed every 60 s and stores a raw file whenever the body differs from the last one stored. The lake keeps one row per distinct alert version per hour, and snapshot_ts is the feed's own header time, not the fetch time (VERIFIED from the recorder source, 3 Dec 2026). So the first-seen time of an alert is the header time of the first feed version that holds it. A poll that failed leaves no file.",
+      "x-status": "column names and types MEASURED 3 Dec 2026 on the lake; nullability UNMEASURED",
+      "x-columns": [
+        "snapshot_ts", "alert_id", "route_ids", "stop_ids", "cause",
+        "effect", "header", "url", "start", "end", "dt"
+      ],
+      "x-parquet-types": {
+        "snapshot_ts": "BIGINT",
+        "alert_id": "VARCHAR",
+        "route_ids": "VARCHAR[]",
+        "stop_ids": "VARCHAR[]",
+        "cause": "VARCHAR",
+        "effect": "VARCHAR",
+        "header": "VARCHAR",
+        "url": "VARCHAR",
+        "start": "BIGINT",
+        "end": "BIGINT",
+        "dt": "DATE"
+      },
+      "type": "object",
+      "properties": {
+        "snapshot_ts": { "type": "integer", "x-parquet-type": "BIGINT", "description": "Epoch seconds, UTC. The time of the stored snapshot that holds the alert." },
+        "alert_id": { "type": ["string", "null"], "x-parquet-type": "VARCHAR" },
+        "route_ids": { "type": ["array", "null"], "items": { "type": "string" }, "x-parquet-type": "VARCHAR[]", "description": "Values in the route_id form of x-id-formats." },
+        "stop_ids": { "type": ["array", "null"], "items": { "type": "string" }, "x-parquet-type": "VARCHAR[]", "description": "Values in the stop_id form of x-id-formats. Empty in every stored row so far: 0 of 645 rows had a stop id, all had route ids (MEASURED 3 Dec 2026, 30 Nov to 3 Dec). A stop is named in header instead." },
+        "cause": { "type": ["string", "null"], "x-parquet-type": "VARCHAR" },
+        "effect": { "type": ["string", "null"], "x-parquet-type": "VARCHAR" },
+        "header": { "type": ["string", "null"], "x-parquet-type": "VARCHAR" },
+        "url": { "type": ["string", "null"], "x-parquet-type": "VARCHAR" },
+        "start": { "type": ["integer", "null"], "x-parquet-type": "BIGINT", "description": "Start of the alert's active period. The unit is epoch seconds, as snapshot_ts: the values read as sensible Prague times (MEASURED 3 Dec 2026)." },
+        "end": { "type": ["integer", "null"], "x-parquet-type": "BIGINT", "description": "End of the alert's active period. Epoch seconds, as start." },
+        "dt": { "type": "string", "format": "date", "x-parquet-type": "DATE", "description": "UTC date partition." }
+      }
+    },
+    "StatsTable": {
+      "title": "lake/_stats/",
+      "description": "The recorder's own counters. The folder exists (MEASURED 3 Dec 2026). No app component reads it.",
+      "x-status": "UNMEASURED: no column of _stats is stated anywhere; none is listed here",
+      "x-columns": [],
+      "type": "object"
+    },
+    "Manifest": {
+      "title": "lake/manifest.json, served as GET /manifest.json",
+      "description": "Exact counters and the recorder's gap list. Every 'recorded since' on screen reads first_ts. Key names MEASURED 3 Dec 2026: generated_at, hours, days, snapshots, positions, stop_updates_seen, stop_updates, trips, raw_bytes, first_ts, last_ts, gap_threshold_s, gaps[{from, to, seconds}], gap_seconds_total. The app reads only the keys in 'required'. The file is served as the recorder wrote it.",
+      "x-status": "key names MEASURED 3 Dec 2026; first_ts and last_ts are ISO 8601 with +00:00 (MEASURED 3 Dec 2026); the value types of the other keys are UNMEASURED: confirm against the lake",
+      "x-keys-measured": [
+        "generated_at", "hours", "days", "snapshots", "positions", "stop_updates_seen",
+        "stop_updates", "trips", "raw_bytes", "first_ts", "last_ts", "gap_threshold_s",
+        "gaps", "gap_seconds_total"
+      ],
+      "type": "object",
+      "required": ["snapshots", "positions", "stop_updates", "trips", "days", "first_ts", "last_ts", "gaps"],
+      "properties": {
+        "generated_at": { "description": "When the recorder wrote the manifest. Type UNMEASURED." },
+        "hours": { "description": "Type UNMEASURED." },
+        "days": { "type": "integer", "minimum": 0, "description": "Counter. Type UNMEASURED (integer assumed)." },
+        "snapshots": { "type": "integer", "minimum": 0, "description": "Counter. Type UNMEASURED (integer assumed)." },
+        "positions": { "type": "integer", "minimum": 0, "description": "Counter. Type UNMEASURED (integer assumed)." },
+        "stop_updates_seen": { "description": "Type UNMEASURED. Not read by the app." },
+        "stop_updates": { "type": "integer", "minimum": 0, "description": "Counter. Type UNMEASURED (integer assumed)." },
+        "trips": { "type": "integer", "minimum": 0, "description": "Counter. Type UNMEASURED (integer assumed)." },
+        "raw_bytes": { "description": "Type UNMEASURED. Not read by the app." },
+        "first_ts": { "type": "string", "format": "date-time", "description": "min(snapshot_ts) in the lake: the start of the recording. ISO 8601 UTC, written with +00:00 (MEASURED 3 Dec 2026). snapshot_ts itself is epoch seconds (UTC). Screens show first_ts in Prague time. It is the placeholder {first_ts}; no file types the time by hand." },
+        "last_ts": { "type": "string", "format": "date-time", "description": "ISO 8601 UTC, written with +00:00 (MEASURED 3 Dec 2026)." },
+        "gap_threshold_s": { "description": "The recorder's gap threshold in seconds. Type and value UNMEASURED. The old contract said every gap over 60 s is listed." },
+        "gaps": {
+          "type": "array",
+          "description": "The recorder's gap list, UTC.",
+          "items": {
+            "type": "object",
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string", "format": "date-time" },
+              "to": { "type": "string", "format": "date-time" },
+              "seconds": { "description": "Length of the gap. Type UNMEASURED." }
+            }
+          }
+        },
+        "gap_seconds_total": { "description": "Type UNMEASURED. Not read by the app." }
+      },
+      "examples": [
+        {
+          "generated_at": "{ts}",
+          "hours": 0,
+          "days": 0,
+          "snapshots": 0,
+          "positions": 0,
+          "stop_updates_seen": 0,
+          "stop_updates": 0,
+          "trips": 0,
+          "raw_bytes": 0,
+          "first_ts": "{first_ts}",
+          "last_ts": "{last_ts}",
+          "gap_threshold_s": 0,
+          "gaps": [{ "from": "{ts}", "to": "{ts}", "seconds": 0 }],
+          "gap_seconds_total": 0
+        }
+      ]
+    }
+  }
+}

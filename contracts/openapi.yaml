@@ -1,0 +1,1553 @@
+# Tier: CORE. Every route carries its own tier in x-tier (CORE or STRETCH).
+# This file is the single source for routes, tiers, path formats, time-zone rules, errors,
+# rate limits, the compute pool, the closure response and its cache key, the live file shape,
+# events, and the upload and admin routes. The tables of old spec section 4 that held them are
+# gone from docs/SPEC.md. Cache headers: contracts/cache-headers.md (the same strings).
+# How each component builds a route: contracts/components.md, section 7.6.
+# Every example value is a placeholder: example, not real data.
+openapi: 3.1.0
+info:
+  title: Fairy Lines API
+  version: "4.0.0"
+  summary: Contract of the fairylines-api web service. Data and descriptions only.
+  description: |
+    Tier: CORE, with STRETCH routes marked by `x-tier: STRETCH`. STRETCH is built only if the
+    14:45 checkpoint is green. No CORE route calls a STRETCH route.
+
+    Rules for every visitor route:
+    - GET only. Every parameter is in the path, never in a query string. Every GET route also
+      answers HEAD.
+    - No cookies, no accounts, no custom request headers except `Authorization` on `/admin/*`
+      (never cached; docs/placeholder-checks.md checks that it does not affect the edge cache),
+      no CORS headers (same origin through
+      the static-site rewrite of `/api/*`, `/chunks/*`, `/live/*`, `/manifest.json`, `/events`).
+    - Every response sets Cache-Control itself. Every 400, 404, 429 and 503 sends `no-store`.
+    - `.json.gz` files are sent with `Content-Encoding: gzip` and `Content-Type: application/json`.
+
+    Time zones:
+    - Storage is UTC: raw paths, the lake `dt` and `h` partitions, `snapshot_ts`, `vehicle_ts`
+      and the manifest timestamps. `snapshot_ts` and `vehicle_ts` are epoch seconds
+      (MEASURED 3 Dec 2026 on the lake).
+    - Every timestamp in any JSON is ISO 8601 with an explicit offset, except the epoch-second
+      fields named in contracts/conventions.md.
+    - Storage-derived values (manifest, lake columns, evidence rows) stay UTC. The app writes
+      them with `Z`. The recorder's manifest writes `+00:00` (MEASURED 3 Dec 2026); it is served
+      as it is, so a reader accepts both forms.
+    - Display values (`ts` in the live file, chunks and events, jam and anomaly times) use
+      Prague local time with `+01:00`.
+    - Compact forms are Prague local: `t` (`YYYYMMDDTHHMM`, a 5-min mark of local wall time),
+      chunk paths `/chunks/v1/{local date}/{local HHMM}` and `/api/anomalies/{local date}`.
+    - One exception: the time inside a `jam_id` is UTC.
+    - Chunks and the batch pass bucket rows by `snapshot_ts` converted to local time, never by
+      partition names.
+    - Start of the recording: `first_ts` = `first_ts` of the manifest = `min(snapshot_ts)` in
+      the lake. Screens show it in Prague time. No file types it by hand.
+
+    Path formats:
+    - `t`: `now`, or a compact Prague local 5-min mark `YYYYMMDDTHHMM`. Valid from the first
+      mark of today's service date up to the current mark, because the engine holds today's
+      trips only. Anything else is 400 `t_out_of_range`. `now` answers 302 to the same path
+      with the current mark, so every cached body has a fixed `t`.
+    - `day`: `YYYY-MM-DD`, Prague local.
+    - `HHMM`: a 5-min mark of Prague local wall time.
+    - `target`: one of two kinds, and nothing else.
+      - An edge key `stop_id>stop_id` (an edge of the segment graph). It blocks that one
+        directed edge. The opposite direction is another edge and stays open. The page sends
+        it when a stretch of cable is tapped.
+      - A stop-area key `area:{stop_id}`. It blocks every edge leaving any tram platform of
+        the stop area, so the stop is closed in both directions. The page sends it when a
+        stop bulb is tapped.
+      Stop area: in the timetable each platform has its own stop id. A stop is the tram
+      platforms that share a `stop_name`. `parent_station` is never used. There are 632
+      tram platforms under 284 names, 13 names with 1 platform, 232 with 2, 39 with 3 to 6
+      (MEASURED 4 Dec 2026, public PID GTFS, the whole feed). The `{stop_id}` in the key
+      is the smallest stop id of the area's platforms, compared as text, so each area has
+      exactly one key. Every stop of `/api/topology` carries its key as `area_key`. The key
+      needs no escaping in a path.
+      The valid targets are finite: the edges and the stop areas of today's segment graph.
+      Anything else is 400, including a plain stop id and an `area:` key built from any
+      other platform of the area. This key is not the `area` object of a per-jam file,
+      which groups jams.
+    - `minutes`: how long the block lasts: 10, 20, 30 or 60.
+    - `jam_id`: `{jam_key}@{YYYYMMDDTHHMMSSZ}`, where `jam_key` is `stop_id>stop_id`. The time
+      is the first INCIDENT time in UTC. It is the same live and in batch.
+    - One encoding rule for edge keys and `jam_id`: in a URL path, and in the `jam` parameter
+      of a page URL, `>` is sent as `%3E` and `@` as `%40`. On disk the file name is the raw
+      `jam_id` (both characters are legal in a file name on the Render disk).
+
+    Vehicle states (MOVING, STANDING, STALLED, NO_SIGNAL) are not a field of any response.
+    STANDING is a drawing rule on the client. It is judged between two consecutive fresh fixes
+    of one vehicle only. Gap of 150 s or less: moved under 15 m = STANDING, 15 m or more =
+    MOVING. Gap longer than 150 s: keep the previous state. (150 s and 15 m are design
+    choices. The rule removes the roughly 3 % false STANDING, MEASURED 2 Dec 2026, one day,
+    trams.) The client knows a fresh fix by a newer `fix_ts` in the live file. In replay no
+    STANDING is judged: a chunk holds changed positions only (contracts/chunks.md), so every
+    tram that is not in a jam is drawn MOVING.
+    STALLED is a tram in `members[]` of an open jam, or in `observed[].vehicles` of an
+    opened past jam. NO_SIGNAL is `no_signal[]` of `/api/incidents/live`.
+
+    Errors (every one sends `no-store`; the body of every 4xx and 5xx is `Error` below,
+    `{"error": "<code>", "detail": "<one plain sentence>"}`):
+    - 400: invalid key (unknown target, `minutes` outside the set, `t` outside the valid range).
+    - 404: unknown jam, missing chunk, or a file not built yet.
+    - 429 with `Retry-After`: over a rate limit.
+    - 503 with `Retry-After: 2`: the compute pool is full. The client falls back to the nearest
+      cached scenario.
+
+    Rate limits (no accounts; in memory, per client IP): 300 closures per minute and 1,200
+    requests per minute. Chunk and live GETs are exempt. Requests with the admin bearer
+    (`Authorization: Bearer {ADMIN_TOKEN}`) are not rate limited; the smoke test of
+    contracts/load-test.md sends it. The limits are generous because about
+    50 phones may share one venue NAT. If the placeholder check shows the API sees the rewrite
+    proxy's IP instead of the client's, per-IP limits are switched off and protection rests on
+    the validated key space, single-flight and the compute pool.
+
+    Compute pool: 2 processes in total (one per CPU on `2c-4g`). They are forked after the
+    segment graph and the day's tram trips are loaded once, so the arrays are shared
+    copy-on-write. Only Snowdrift runs in the pool: closure requests as visitor jobs on both
+    processes, and the forecast of each open jam as background work on at most 1. One run took
+    0.3 s in a test version (MEASURED 3 Dec 2026, on a laptop). The detector step, the bus flag,
+    the lone-tram flag and the feed-health rule run inside the poller task. The batch pass runs in the build's
+    own background process.
+
+    Tier moves of the 3 Dec review (each is marked on its route or field):
+    `GET /api/history/index` is CORE. `?redo=` on `POST /admin/build` and the incremental batch
+    pass are STRETCH (S0a). `watch[]` of `/api/incidents/live` is always empty in CORE (WATCH
+    is STRETCH, S0d). The 60 s re-run of a live jam's forecast is STRETCH (S0c).
+
+    Jams: a jam opens only with signals E1 and E2, a stalled head tram and at least 1 tram
+    queued behind it. A lone tram never opens a jam; after 600 s (10 min, design choice) it is
+    listed in `tram_flags[]` of `/api/incidents/live`. The level of a jam comes from its queue
+    and lines, not from its score (contracts/severity.md). There is one Better Stack incident
+    per stop area: a jam record carries `part_of`, the `jam_id` of the owner jam, or null
+    (contracts/detector.yaml).
+
+    NOT IN SPEC, proposed in this file (see x-invented on each): the JSON body of an error,
+    the 401 answer of admin routes, the 202 answer of POST /admin/build, the answer of a CORE
+    build to `?redo=`, and the bodies of the admin POST routes and of /api/evidence.
+servers:
+  - url: "https://{host}"
+    description: The public origin. The host is filled on the day, never hard-coded.
+    variables:
+      host:
+        default: "example.invalid"
+        description: Placeholder host. Example, not real data.
+tags:
+  - name: live
+    description: Live vehicles and open jams
+  - name: jams
+    description: Per-jam file and the day's jam list
+  - name: closure
+    description: Block the track here
+  - name: rewinder
+    description: Recorded chunks and history
+  - name: meta
+    description: Topology, counters, health
+  - name: admin
+    description: Bearer-protected. Nothing public can trigger a write.
+  - name: stretch
+    description: Built only if the 14:45 checkpoint is green
+
+paths:
+  /live/latest.json.gz:
+    get:
+      operationId: getLiveFile
+      tags: [live]
+      x-tier: CORE
+      summary: The live vehicles file
+      description: >-
+        One city-wide compact file, not filtered by area, so it stays cacheable. Coordinates are
+        rounded to 5 decimals. Target size 60 KB gzip or less. The size is UNMEASURED at 2,700 vehicles, the weekday
+        peak (MEASURED Wed 2 Dec 2026): it is measured in the M3 rehearsal check
+        (contracts/components.md, Phone performance budget). Phones poll it every
+        10 s and filter to the viewport themselves. Jam state never goes into this file.
+        Exempt from rate limits.
+      responses:
+        "200":
+          description: The live vehicles file.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheLive"
+            Content-Encoding:
+              $ref: "#/components/headers/GzipEncoding"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveFile"
+
+  /api/incidents/live:
+    get:
+      operationId: getLiveIncidents
+      tags: [live]
+      x-tier: CORE
+      summary: Open jams, watch list, no-signal list, bus flags and lone-tram flags
+      description: >-
+        Open jams, plus a cleared owner jam for 15 min after CLEARED (`state: CLEARED`, `t_clear` set). Phones poll this route; they never read events. Each jam carries
+        `part_of`: the `jam_id` of the owner jam whose Better Stack incident covers it, or null.
+        In CORE `watch[]` is always empty: the WATCH state is STRETCH (S0d). `bus_stalled[]` is
+        CORE: a bus or trolleybus in service that stayed within 50 m for 2 h or more.
+        `tram_flags[]` is CORE: a tram in service, not head or member of an open jam, that has
+        stood for 600 s (10 min, design choice) or more on the E1 stall clock. Item shape:
+        `{vehicle_id, line, lat, lon, since_ts, still_s, jam_key}`. The map draws each tram
+        flag as one small marker (dark core, ice ring); a flagged bus is listed and not drawn,
+        because the map draws trams only. A flag is not a jam:
+        it never opens a jam, never reaches Better Stack and is in no jam counter. Tram flags
+        are live only: the batch pass stores none and the replay draws none.
+        `jams[]` is sorted by the one order of contracts/severity.md: `severity` level, then
+        `severity_score` (both descending), then `t_start` ascending.
+      x-tier-notes:
+        watch: "STRETCH (S0d). Always an empty array in CORE."
+        bus_stalled: "CORE (row 5): the list. A flagged bus is not drawn (the map draws trams only)."
+        tram_flags: "CORE (rows 4 and 5): the list, and one small map marker per flagged tram."
+      responses:
+        "200":
+          description: Open jams, plus a cleared owner jam for 15 min after CLEARED.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheS10"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/incident.json#/$defs/LiveIncidents"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/incident/{jam_id}:
+    get:
+      operationId: getIncident
+      tags: [jams]
+      x-tier: CORE
+      summary: The per-jam file, with its Snowdrift frames
+      description: >-
+        Live or past. `observed[]` is REAL. `forecasts[]` is MODELLED. A past jam has forecast
+        frames only if it is the featured event; stored forecasts for other past jams are
+        STRETCH (S8). In CORE a live jam has one forecast, made at `t_detect`; the 60 s re-run
+        is STRETCH (S0c). `part_of` is the `jam_id` of the owner jam whose Better Stack incident
+        covers this jam, or null; the card of a jam with `part_of` set shows one line,
+        `part of #{incident_id}` (the owner's incident), instead of its own incident lines.
+        On every tick while a jam is open with `part_of` null and owns no incident, it is attached
+        when it shares a stop name with an owner jam that is not
+        yet CLEARED, or that was CLEARED 600 s ago or less (`part_of_window_s` in
+        contracts/detector.yaml). The owner's incident is resolved 600 s after the owner is
+        CLEARED, even if an attached jam is still open; that jam keeps `part_of` and its card
+        line, and never creates an incident of its own. If a stall fires again on the owner's
+        `jam_key` inside those 600 s, the jam reopens and stays the owner of the same incident:
+        no new create, the pending resolve is dropped, and the window starts again at the next
+        CLEARED. `official` carries `first_seen` and `alert_start` (the alert's own start time,
+        epoch seconds, or null): the app shows both under the `{lead_outcome}` line when an alert
+        was matched (outcome A, B or R). `official.match` is `"stop"`, `"line"` or null.
+        `official.outcome` is one of five: A, B, R, C, D. A lead is counted only on a stop
+        match; outcome R is a line match only and has null `lead_s` and `lead_min`. The deck
+        never shows or speaks anything about the open feed.
+        `area` is filled for every owner jam, so always for the featured jam, and is null for
+        any other jam. The file carries its own names and coordinates; how a past jam off today's
+        topology is drawn: contracts/schemas/incident.json, JamFile.
+      parameters:
+        - $ref: "#/components/parameters/JamId"
+      responses:
+        "200":
+          description: The per-jam file.
+          headers:
+            Cache-Control:
+              description: >-
+                Open jam and the featured jam: `public, s-maxage=10`. Any other closed jam:
+                `public, s-maxage=3600`. Never `immutable`.
+              schema:
+                type: string
+                enum:
+                  - "public, s-maxage=10"
+                  - "public, s-maxage=3600"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/incident.json#/$defs/JamFile"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/anomalies/{day}:
+    get:
+      operationId: getAnomalies
+      tags: [jams]
+      x-tier: CORE
+      summary: The day's jam list, its door and gaps
+      description: >-
+        `door` is the day's worst owner jam (`part_of` null, level at or above the floor), or
+        null. The featured door is CORE. The jump from another day's bulb to that day's worst
+        jam is STRETCH (S2); opening a day from its bulb is CORE and needs only this list.
+        `gaps[]` comes from the manifest. `partial` marks the first day. `jams[]` is sorted, and
+        `door` is chosen, by the one order of contracts/severity.md: `severity` level, then
+        `severity_score` (both descending), then `t_start` ascending.
+      parameters:
+        - $ref: "#/components/parameters/Day"
+      responses:
+        "200":
+          description: The day's jams.
+          headers:
+            Cache-Control:
+              description: "Past day: `public, s-maxage=3600`. Today: `public, s-maxage=60`."
+              schema:
+                type: string
+                enum:
+                  - "public, s-maxage=3600"
+                  - "public, s-maxage=60"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/incident.json#/$defs/AnomalyDay"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/closure/{t}/{target}/{minutes}:
+    get:
+      operationId: getClosure
+      tags: [closure]
+      x-tier: CORE
+      summary: "Block the track here: 61 Snowdrift frames"
+      description: >-
+        One scenario, chosen by the visitor. MODELLED. Always 61 one-minute frames (m = 0 to 60);
+        the slider is client-side. The current mark shifts the timetable by live delay; an earlier
+        mark of today uses the timetable alone. `t` is valid from the first mark of today's
+        service date up to the current mark. Size about 15-40 KB gzip (UNMEASURED estimate).
+        Cache key: the target is in the path. Server key = service date + `t` + the expanded,
+        sorted edge list + `minutes` + engine version. The server keeps a bounded LRU of gzipped
+        JSON plus single-flight per key, so 50 identical requests cost one computation.
+        The presets (contracts/presets.json) are computed at startup and pinned.
+        The two preset closures are recomputed at every new 5-minute mark by one background
+        slot and pinned for the current mark; entries of older marks are ordinary LRU entries.
+        At the first 5-minute mark of a new Prague date the graph is rebuilt
+        (`sim.today_graph()`), the pool is re-created and presets re-resolved; until it
+        finishes closures answer 503 `busy`; `/healthz` stays up.
+        Limit: 300 closures per minute per client IP.
+      parameters:
+        - $ref: "#/components/parameters/T"
+        - $ref: "#/components/parameters/Target"
+        - $ref: "#/components/parameters/Minutes"
+      responses:
+        "200":
+          description: The closure response.
+          headers:
+            Content-Encoding:
+              $ref: "#/components/headers/GzipEncoding"
+            Cache-Control:
+              description: "Current mark: `public, s-maxage=30`. Older mark: `public, s-maxage=300`."
+              schema:
+                type: string
+                enum:
+                  - "public, s-maxage=30"
+                  - "public, s-maxage=300"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClosureResponse"
+        "302":
+          description: >-
+            Only for `t` = `now`: a redirect to the same path with the current 5-min mark, so
+            every cached body has a fixed `t`.
+          headers:
+            Location:
+              description: "The same path with `now` replaced by the current mark."
+              schema:
+                type: string
+                examples: ["/api/closure/{YYYYMMDDTHHMM}/{target}/{minutes}"]
+            Cache-Control:
+              $ref: "#/components/headers/CacheS10"
+        "400":
+          description: >-
+            Invalid key: unknown target, `minutes` outside the set, or `t` outside the valid
+            range (`t_out_of_range`). On `t_out_of_range` the client retries once with `now`.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          description: >-
+            The compute pool is full. The client falls back to the nearest cached scenario.
+          headers:
+            Retry-After:
+              description: "Always 2."
+              schema:
+                type: integer
+                const: 2
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /chunks/v1/{day}/{HHMM}.json.gz:
+    get:
+      operationId: getChunk
+      tags: [rewinder]
+      x-tier: CORE
+      summary: One 5-min chunk of recorded positions
+      description: >-
+        5 minutes, one step per 10 s snapshot, one row per changed position, positions only (no bearing, no delay, no
+        jam state). Full format in contracts/chunks.md. Exempt from rate limits.
+      parameters:
+        - $ref: "#/components/parameters/Day"
+        - $ref: "#/components/parameters/HHMM"
+      responses:
+        "200":
+          description: One chunk.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheChunk"
+            Content-Encoding:
+              $ref: "#/components/headers/GzipEncoding"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chunk"
+        "404":
+          description: A missing chunk.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /chunks/v1/{day}/h{HH}.json.gz:
+    get:
+      operationId: getKeyframeHour
+      tags: [rewinder, stretch]
+      x-tier: STRETCH
+      x-stretch-row: S1
+      summary: One hour of keyframes
+      description: >-
+        STRETCH (S1). The same shape as a 5-min chunk with `step_s` 60. Cache headers as the
+        5-min chunks. Used for the 600x speed and the smooth drag preview. The CORE rewinder
+        never reads it.
+      parameters:
+        - $ref: "#/components/parameters/Day"
+        - name: HH
+          in: path
+          required: true
+          description: Hour of Prague local wall time, 00 to 23.
+          schema:
+            type: string
+            pattern: "^([01][0-9]|2[0-3])$"
+      responses:
+        "200":
+          description: One hour of keyframes.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheChunk"
+            Content-Encoding:
+              $ref: "#/components/headers/GzipEncoding"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chunk"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/topology:
+    get:
+      operationId: getTopology
+      tags: [meta]
+      x-tier: CORE
+      summary: The segment graph of today's service date
+      description: >-
+        Returns derived/segment_graph.json. Trams only. Built from the timetable alone. Each
+        stop (one tram platform) carries `area_key`, the stop-area key a closure takes.
+      responses:
+        "200":
+          description: "The segment graph. Sent gzipped: the API compresses the file once per service date and sends those bytes with `Content-Encoding: gzip` and `Content-Type: application/json`."
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheS3600"
+            Content-Encoding:
+              $ref: "#/components/headers/GzipEncoding"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/derived.json#/$defs/SegmentGraph"
+        "503":
+          description: "Today's segment graph is not built yet. Body `{\"error\": \"not_ready\", \"detail\": \"...\"}` (Error); `no-store`. The map retries every 2 s until it answers 200."
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "not_ready"
+                detail: "Today's segment graph is still being built; try again in a few seconds."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/presets:
+    get:
+      operationId: getPresets
+      tags: [meta]
+      x-tier: CORE
+      summary: The closure presets, resolved to edge ids of today's segment graph.
+      description: >-
+        Computed once per service date by sim.resolve_presets(graph) from contracts/presets.json
+        (target_stop_names is a build input and is not served). Cache-Control: public, s-maxage=300.
+        503 `{"error": "not_ready", "detail": "Today's segment graph is still being built; try again in a few seconds."}` with `no-store` until today's graph is built.
+      responses:
+        "200":
+          description: The presets of today's service date, every one an edge target.
+          headers:
+            Cache-Control:
+              description: "`public, s-maxage=300`"
+              schema:
+                type: string
+                const: "public, s-maxage=300"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PresetList" }
+              example:
+                service_date: "2026-12-09"
+                presets:
+                  - id: "trunk-karlovo-moran"
+                    label: "Karlovo nám. to Moráň"
+                    target_kind: "edge"
+                    target: "U163Z2P>U237Z1P"
+                    minutes: 30
+                    trams_per_h: 34
+                    lines_n: 4
+        "503":
+          description: "Today's segment graph is not built yet. Body `{\"error\": \"not_ready\", \"detail\": \"...\"}` (Error)."
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "not_ready"
+                detail: "Today's segment graph is still being built; try again in a few seconds."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/stats:
+    get:
+      operationId: getStats
+      tags: [meta]
+      x-tier: CORE
+      summary: Counters and build state
+      description: >-
+        Counters from the manifest (`snapshots, positions, stop_updates, trips, days`) plus
+        `jams`, `lead`, `jams_per_day`, `jams_per_day_max`,
+        `first_ts`, `last_ts`, `build` (as in `/healthz`), `detector_version`, `feed_ok`,
+        `featured_jam_id` and the Better Stack state. `lead`, `jams_per_day` and
+        `jams_per_day_max` are computed by the batch pass.
+        Nothing here is typed by hand.
+      responses:
+        "200":
+          description: The counters.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheS10"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /manifest.json:
+    get:
+      operationId: getManifest
+      tags: [meta]
+      x-tier: CORE
+      summary: The lake manifest
+      description: >-
+        The lake manifest as the recorder wrote it. Before the first upload there is none: the
+        route answers 404 `no-store` (error `not_found`).
+      responses:
+        "200":
+          description: The manifest.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheS10"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/lake.json#/$defs/Manifest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /healthz:
+    get:
+      operationId: getHealthz
+      tags: [meta]
+      x-tier: CORE
+      summary: Health check
+      description: >-
+        Returns 200 in every build state and answers in under 100 ms, even while cold closures
+        or a build run. Not rewritten by the static site: read it on the API's own hostname.
+      responses:
+        "200":
+          description: Health.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Healthz"
+
+  /admin/upload/{path}:
+    put:
+      operationId: putUpload
+      tags: [admin]
+      x-tier: CORE
+      summary: The recorder uploads one finished file
+      description: >-
+        Path allow-list: `lake/(positions|stop_updates|alerts)/dt=YYYY-MM-DD/h=HH.parquet`,
+        `lake/_stats/` followed by any path ending `.parquet` with no `..` (stored and never
+        read; its layout is UNMEASURED, contracts/schemas/lake.json), `lake/manifest.json`,
+        `gtfs/PID_GTFS_YYYY-MM-DD.zip`. Headers: `Authorization: Bearer` and `X-Content-SHA256`.
+        Body limit 100 MB; a larger body answers 413 and nothing is stored. Written to a temp file and renamed into place (`os.replace`).
+        Answers 201. An identical re-PUT is a no-op. The manifest is sent last. Uses the upload
+        token (RENDER_UPLOAD_TOKEN), not the admin token.
+      security:
+        - uploadToken: []
+      parameters:
+        - name: path
+          in: path
+          required: true
+          description: A path from the allow-list. It contains slashes.
+          schema:
+            type: string
+          examples:
+            lakeHour:
+              summary: example, not real data
+              value: "lake/{table}/dt={YYYY-MM-DD}/h={HH}.parquet"
+        - name: X-Content-SHA256
+          in: header
+          required: true
+          description: sha256 of the body, hex.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Stored.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: >-
+            The body is larger than 100 MB. Nothing is stored. Error code `too_large`, e.g.
+            `{"error": "too_large", "detail": "The body is larger than 100 MB; nothing was stored."}`.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/build:
+    post:
+      operationId: postBuild
+      tags: [admin]
+      x-tier: CORE
+      summary: Start the full-lake build
+      description: >-
+        Starts a background process that chains: (1) every missing closed chunk, (2) the batch
+        detector pass (per-jam files, anomalies, demo candidates, the history index, the `lead`
+        and jams-per-day counters, `part_of` and `area` of the jams, and the stored forecast of
+        the featured event), (3) the ingest extras (STRETCH, S7). In CORE a build processes
+        every day not yet done; today's jams come from the live detector. The batch pass prints
+        jams per day (all jams, and owner jams with floor `major`). It stores
+        `official.match` and `official.alert_start` for every matched alert. The incremental pass for hours uploaded after a build,
+        and the `redo` parameter, are STRETCH (S0a). While a build is running, a POST with or
+        without `redo` starts and deletes nothing and returns 409. No API deploys while a build
+        runs.
+      x-tier-notes:
+        redo: "STRETCH (S0a). Not built in CORE."
+        incremental_pass: "STRETCH (S0a). Not built in CORE."
+      security:
+        - adminToken: []
+      parameters:
+        - name: redo
+          in: query
+          required: false
+          x-tier: STRETCH
+          x-stretch-row: S0a
+          description: >-
+            STRETCH (S0a). `all`, or one day `YYYY-MM-DD`: run the batch detector pass again for
+            those days. Any other value is 400. Chunks of past days are never rebuilt.
+            In CORE the parameter is not built. What a CORE build answers when it is sent is
+            NOT IN SPEC (proposed: 400).
+          x-invented: The answer of a CORE build to a request that carries `redo` (proposed 400).
+          schema:
+            type: string
+            pattern: "^(all|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+      responses:
+        "202":
+          description: Accepted; the build runs in the background.
+          x-invented: The spec says the build is "accepted" and gives no status code or body.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: A build is already running. Nothing was started or deleted.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/incident/{jam_id}:
+    post:
+      operationId: postReplayIncident
+      tags: [admin]
+      x-tier: CORE
+      summary: Send one past jam through the Better Stack writer, once, as a replay
+      description: >-
+        Title prefix `[REPLAY {event_date}]`, metadata `Mode: replay`. Idempotent per `jam_id`
+        (contracts/betterstack.md section 7 step 3): an entry in state `suppressed`, `failed` or
+        `dry_run` is replaced; an entry with `mode: replay`, state `open` and an `incident_id`
+        gets only the resolve call (200, same body shape; a resolve-only retry is no create, so it
+        does not count in the breaker window); `pending` or `resolved`, or `open` with mode `live`, blocks the post
+        (409 `already_posted`, `detail` names the existing id). After the post the 200 body must show `state: resolved` and
+        `resolved_at` set; if not, post again once.
+        It ignores BETTERSTACK_AUTOPOST and obeys every other guard, BETTERSTACK_DRY_RUN
+        included. The call creates the incident and resolves it at once (a past jam's 600 s
+        window has run out). Used once per featured jam, as the first replay post of the day,
+        120 s or more after the last boot, after the final deploy and before warming.
+        A call with another `jam_id` makes that jam the featured one and stores its forecast
+        frames. It publishes an `incident` event. `featured_jam_id` in `/api/stats` is the
+        first row of derived/demo_candidates.json (owner jams only, in the order of
+        contracts/severity.md: level, then score, then earliest t_start) until this route names
+        another jam, which then
+        stays featured. So the featured jam owns its incident, and this post creates exactly it.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/JamId"
+      responses:
+        "200":
+          description: The writer's state entry for this jam after the call.
+          x-invented: The spec gives no response body. Proposed, the entry of derived/incidents.json.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/derived.json#/$defs/IncidentState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            An entry for this jam is already `pending` or `resolved` (or `open` with mode `live`).
+            Nothing was sent. Error code `already_posted`; `detail` names the existing id, e.g.
+            `{"error": "already_posted", "detail": "Jam U163Z2P>U237Z1P@20261209T124500Z already has incident 123456789 (resolved)."}`.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /admin/betterstack/pause:
+    post:
+      operationId: postBetterStackPause
+      tags: [admin]
+      x-tier: CORE
+      summary: Stop every Better Stack write within one poll
+      description: The flag lives in memory and in DATA_DIR/betterstack.paused, so a restart keeps it.
+      security:
+        - adminToken: []
+      responses:
+        "200":
+          $ref: "#/components/responses/PauseState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /admin/betterstack/resume:
+    post:
+      operationId: postBetterStackResume
+      tags: [admin]
+      x-tier: CORE
+      summary: Restart Better Stack writes within one poll
+      description: >-
+        Restarts every Better Stack write within one poll and clears the pause flag. It is also
+        the only way to reset the breaker: 6 creates in any 60 min trip it, and it stays
+        tripped until this call (contracts/betterstack.md).
+      security:
+        - adminToken: []
+      responses:
+        "200":
+          $ref: "#/components/responses/PauseState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /admin/demo-candidates:
+    get:
+      operationId: getDemoCandidates
+      tags: [admin]
+      x-tier: CORE
+      summary: The ranked candidates for the featured event
+      description: >-
+        Returns derived/demo_candidates.json: owner jams only (`part_of` null, level at or above
+        the floor), by the order of contracts/severity.md: level, then score, then earliest
+        t_start. The first row is
+        the featured event until the owner's `POST /admin/incident/{jam_id}` names another jam,
+        which then stays featured. The runner-ups are simply the next rows. The full sort rule
+        for every list of jams (level, then score, both descending, then `t_start` ascending) is
+        written once in contracts/severity.md, "The one order".
+      security:
+        - adminToken: []
+      responses:
+        "200":
+          description: The candidates, in the order of contracts/severity.md.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/derived.json#/$defs/DemoCandidates"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/history/index:
+    get:
+      operationId: getHistoryIndex
+      tags: [rewinder]
+      x-tier: CORE
+      summary: The whole recording in 5-min bins, with the jam list, the gaps and the doors
+      description: >-
+        CORE (rows 6, 12, 13). One file, 25 KB gzip or less, built by the batch pass as
+        derived/history/index.json.gz. The rewinder draws its one track over the whole recording
+        from it: 5-min bins, jam marks, gaps, and the day picker (the door bulbs). Each step of
+        the one-day track then loads one 5-min chunk. Hourly keyframes are a separate route and
+        stay STRETCH (S1). 404 only before the first batch pass has written the file.
+      responses:
+        "200":
+          description: The history index.
+          headers:
+            Cache-Control:
+              description: "`public, s-maxage=60, stale-while-revalidate=60`"
+              schema:
+                type: string
+                const: "public, s-maxage=60, stale-while-revalidate=60"
+            Content-Encoding:
+              $ref: "#/components/headers/GzipEncoding"
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/history.json#/$defs/HistoryIndex"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/evidence/{id}:
+    get:
+      operationId: getEvidence
+      tags: [stretch]
+      x-tier: STRETCH
+      x-stretch-row: S8
+      summary: The raw rows behind one number
+      description: >-
+        STRETCH (S8). Looks the id up in derived/evidence.parquet and runs parameterised SQL
+        only. No filter text from a request ever reaches the database.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "`ev_` plus 12 hex characters."
+          schema:
+            type: string
+            pattern: "^ev_[0-9a-f]{12}$"
+      responses:
+        "200":
+          description: The rows.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/CacheS3600"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceRows"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /events:
+    get:
+      operationId: getEvents
+      tags: [stretch]
+      x-tier: STRETCH
+      x-stretch-row: S9
+      summary: Read the in-process event bus
+      description: >-
+        STRETCH (S9). Polled every 2 s by the desktop panels. The in-process event bus itself
+        is CORE and keeps the last 500 events; there is no public write endpoint. Phones never
+        read events: they poll `/api/incidents/live`. No SSE, no WebSocket.
+        This is the one visitor route with a query parameter; it is never cached.
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: Return events with a sequence number above this one.
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Events.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Events"
+
+  /mcp:
+    post:
+      operationId: postMcp
+      tags: [stretch]
+      x-tier: STRETCH
+      x-stretch-row: S12
+      summary: MCP server (streamable HTTP, read-only)
+      description: >-
+        STRETCH (S12). The four read-only tools are in contracts/mcp_tools.json. The server is
+        mounted in the same process as the API. Limited to 30 calls per minute per IP. Shares
+        the 2-process compute pool with closures. Stays on the API's own hostname. The public URL ends with a slash (`/mcp/`); `/mcp` answers 307.
+        No tool can cause a Better Stack write.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: An MCP message (JSON-RPC). Defined by the MCP specification, not here.
+      responses:
+        "200":
+          description: An MCP message.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+components:
+  securitySchemes:
+    adminToken:
+      type: http
+      scheme: bearer
+      description: ADMIN_TOKEN. The bearer for every /admin/* call except /admin/upload.
+    uploadToken:
+      type: http
+      scheme: bearer
+      description: RENDER_UPLOAD_TOKEN. Only for PUT /admin/upload/{path}.
+
+  parameters:
+    JamId:
+      name: jam_id
+      in: path
+      required: true
+      description: >-
+        `{stop_id}>{stop_id}@{YYYYMMDDTHHMMSSZ}`. In the path `>` is sent as `%3E` and `@` as
+        `%40`. The time is UTC.
+      schema:
+        $ref: "./schemas/incident.json#/$defs/JamId"
+      examples:
+        placeholder:
+          summary: example, not real data
+          value: "{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}"
+    Day:
+      name: day
+      in: path
+      required: true
+      description: "`YYYY-MM-DD`, Prague local."
+      schema:
+        type: string
+        format: date
+    HHMM:
+      name: HHMM
+      in: path
+      required: true
+      description: A 5-min mark of Prague local wall time, 0000 to 2355.
+      schema:
+        type: string
+        pattern: "^([01][0-9]|2[0-3])[0-5][05]$"
+    T:
+      name: t
+      in: path
+      required: true
+      description: >-
+        `now`, or a compact Prague local 5-min mark `YYYYMMDDTHHMM`. Valid from the first mark
+        of today's service date up to the current mark. Anything else is 400 `t_out_of_range`.
+      schema:
+        type: string
+        pattern: "^(now|[0-9]{8}T([01][0-9]|2[0-3])[0-5][05])$"
+    Target:
+      name: target
+      in: path
+      required: true
+      description: >-
+        One edge key (`stop_id>stop_id`, an edge of the segment graph; `>` sent as `%3E`): one
+        direction. Or one stop-area key (`area:{stop_id}`): every tram platform of the stop, both
+        directions. Format and grouping: "Path formats" at the top of this file.
+      schema:
+        type: string
+        pattern: "^([^>@/:]+>[^>@/:]+|area:[^>@/:]+)$"
+    Minutes:
+      name: minutes
+      in: path
+      required: true
+      description: How long the block lasts.
+      schema:
+        type: integer
+        enum: [10, 20, 30, 60]
+
+  headers:
+    NoStore:
+      description: "`no-store`"
+      schema:
+        type: string
+        const: "no-store"
+    CacheS10:
+      description: "`public, s-maxage=10`"
+      schema:
+        type: string
+        const: "public, s-maxage=10"
+    CacheS3600:
+      description: "`public, s-maxage=3600`"
+      schema:
+        type: string
+        const: "public, s-maxage=3600"
+    CacheLive:
+      description: "`public, s-maxage=5, stale-while-revalidate=10`"
+      schema:
+        type: string
+        const: "public, s-maxage=5, stale-while-revalidate=10"
+    CacheChunk:
+      description: >-
+        Past days: `public, max-age=31536000, immutable`. Today's closed chunks:
+        `public, max-age=300`. The open chunk: `public, s-maxage=10`.
+      schema:
+        type: string
+        enum:
+          - "public, max-age=31536000, immutable"
+          - "public, max-age=300"
+          - "public, s-maxage=10"
+    GzipEncoding:
+      description: The file is stored gzipped and sent as it is.
+      schema:
+        type: string
+        const: "gzip"
+
+  responses:
+    BadRequest:
+      description: Invalid key or value.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or wrong bearer token.
+      x-invented: The spec says every /admin/* call needs its bearer token and gives no status code.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Not found.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: Over the per-IP limit.
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema:
+            type: integer
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PauseState:
+      description: The pause flag after the call.
+      x-invented: The spec gives no response body.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [paused, breaker_tripped]
+            properties:
+              paused:
+                type: boolean
+              breaker_tripped:
+                type: boolean
+                description: Always false after `resume`.
+
+  schemas:
+    Error:
+      type: object
+      description: >-
+        The body of every 4xx and 5xx answer: `{"error": "<code>", "detail": "<one plain
+        sentence>"}`, e.g. `{"error": "busy", "detail": "Two closures are computing; try again
+        in a few seconds."}`. The spec names one code word, `t_out_of_range`; the list is a
+        contract decision. Codes by HTTP status: 400 bad_t, t_out_of_range, unknown_target,
+        bad_minutes, bad_day, bad_path, sha_mismatch; 401 unauthorized; 404 not_found,
+        redo_not_built; 409 build_running, already_posted; 413 too_large; 429 rate_limited;
+        503 busy, not_ready.
+      x-invented: true
+      required: [error, detail]
+      properties:
+        error:
+          type: string
+          enum: [bad_t, t_out_of_range, unknown_target, bad_minutes, bad_day, not_found,
+            rate_limited, busy, not_ready, unauthorized, build_running, redo_not_built,
+            bad_path, sha_mismatch, too_large, already_posted]
+          description: The code word of the error, one of this list; clients branch on it.
+          examples: ["busy"]
+        detail:
+          type: string
+          description: One plain sentence for a person; clients never parse it.
+          examples: ["Two closures are computing; try again in a few seconds."]
+      examples:
+        - error: busy
+          detail: Two closures are computing; try again in a few seconds.
+
+    PresetList:
+      type: object
+      description: The body of `GET /api/presets`. Resolved once per service date by sim.resolve_presets(graph).
+      required: [service_date, presets]
+      additionalProperties: false
+      properties:
+        service_date:
+          type: string
+          format: date
+          description: The Prague service date the presets were resolved for (YYYY-MM-DD).
+          examples: ["2026-12-09"]
+        presets:
+          type: array
+          description: Every closure preset of the day, all of `target_kind` edge, in the order of contracts/presets.json.
+          items:
+            $ref: "./schemas/derived.json#/$defs/Preset"
+          examples:
+            - - id: "trunk-karlovo-moran"
+                label: "Karlovo nám. to Moráň"
+                target_kind: "edge"
+                target: "U163Z2P>U237Z1P"
+                minutes: 30
+                trams_per_h: 34
+                lines_n: 4
+
+    LiveFile:
+      type: object
+      description: >-
+        Each poll lists every vehicle the feed returned, at its last fix. `v` rows follow the
+        order of `fields`. The file carries no vehicle state and no jam state.
+      required: [ts, mode, fields, v]
+      properties:
+        ts:
+          type: string
+          format: date-time
+          description: Prague local time with offset.
+        mode:
+          type: string
+          enum: [LIVE, REPLAY]
+          description: >-
+            LIVE while polls succeed. REPLAY after 2 failed polls in a row: `v` and `ts` stay those of
+            the last good poll; the phone keeps drawing them without sliding, shows the badge
+            `REPLAY · {day} {hh:mm}` from `ts` and "last update {N} s ago", and starts no chunk
+            playback. Back to LIVE at the next good poll. Example: `REPLAY`.
+        fields:
+          type: array
+          const: [vehicle_id, route_id, trip_id, lat, lon, bearing, delay_s, fix_ts]
+        v:
+          type: array
+          description: >-
+            One row per vehicle: vehicle_id, route_id, trip_id, lat, lon, bearing, delay_s, fix_ts.
+            delay_s is the latest observed delay or null. fix_ts is the vehicle's `vehicle_ts`
+            (epoch seconds): the client knows a fresh fix by a newer fix_ts.
+          items:
+            type: array
+            minItems: 8
+            maxItems: 8
+      examples:
+        - ts: "{ts}"
+          mode: LIVE
+          fields: [vehicle_id, route_id, trip_id, lat, lon, bearing, delay_s, fix_ts]
+          v:
+            - ["{vehicle_id}", "{route_id}", "{trip_id}", 0, 0, 0, null, 0]
+
+    ClosureResponse:
+      type: object
+      description: MODELLED. A scenario the visitor chose, not something that happened.
+      required: [t, target, target_kind, block_min, modelled, delay_source, blocked_edges, frames, null_check]
+      properties:
+        t:
+          type: string
+          description: The fixed 5-min mark, never `now`.
+          examples: ["{YYYYMMDDTHHMM}"]
+        target:
+          type: string
+          examples: ["{target}"]
+        target_kind:
+          type: string
+          enum: [edge, stop_area]
+          description: >-
+            Which kind `target` is. The map draws from it: `stop_area` = every platform bulb of
+            the area is a dead bulb and each blocked edge is dashed cable; `edge` = only the one
+            dashed cable, no dead bulb.
+        block_min:
+          type: integer
+          enum: [10, 20, 30, 60]
+        modelled:
+          type: boolean
+          const: true
+        delay_source:
+          type: string
+          enum: [live, timetable]
+        blocked_edges:
+          type: array
+          description: >-
+            The expanded edge list, sorted. An edge target lists that one edge. A stop-area target
+            lists every edge leaving any platform of the area.
+          items:
+            type: string
+            examples: ["{edge_id}"]
+        frames:
+          type: array
+          minItems: 61
+          maxItems: 61
+          items:
+            $ref: "#/components/schemas/ClosureFrame"
+        null_check:
+          type: object
+          description: The same run with no block returns 0 added delay.
+          required: [added_delay_min]
+          properties:
+            added_delay_min:
+              type: number
+              const: 0
+              description: >-
+                Always 0: the null run has no block, so it adds no delay; a non-zero value means
+                the engine is wrong. The added-delay measure itself is defined in
+                contracts/components.md 7.3 (acceptance).
+              examples: [0]
+
+    ClosureFrame:
+      type: object
+      required: [m, held, edges, lines, queue_m]
+      properties:
+        m:
+          type: integer
+          minimum: 0
+          maximum: 60
+          description: Minutes after `t`.
+        held:
+          type: integer
+          minimum: 0
+          description: Held trams.
+        edges:
+          type: array
+          description: >-
+            Pairs `[edge_id, held_n]`, e.g. `["U163Z2P>U237Z1P", 3]`: `held_n` is the number of
+            trams waiting on that edge in that minute (an integer of 1 or more); an edge with no
+            held tram is not listed. The per-jam file lists plain ids here (`incident.json`
+            ForecastFrame).
+          examples: [[["U163Z2P>U237Z1P", 3]]]
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            prefixItems:
+              - type: string
+              - type: integer
+        lines:
+          type: array
+          items:
+            type: string
+        queue_m:
+          type: number
+          minimum: 0
+          description: Metres of queue.
+
+    Chunk:
+      type: object
+      description: Full rules in contracts/chunks.md.
+      required: [v, day, start, step_s, veh, f0, d]
+      properties:
+        v:
+          type: integer
+          const: 1
+        day:
+          type: string
+          format: date
+        start:
+          type: string
+          format: date-time
+          description: Prague local time with offset.
+        step_s:
+          type: integer
+          enum: [10, 60]
+          description: 10 in a 5-min chunk. 60 in an hourly keyframe file (STRETCH).
+        veh:
+          type: array
+          description: The vehicle table, once. Each row is vehicle_id, route_id, trip_id.
+          items:
+            type: array
+            minItems: 3
+            maxItems: 3
+        f0:
+          type: array
+          description: >-
+            The full state at the start, in `veh` order. Each row is lat_e5, lon_e5. A chunk
+            carries no bearing: replay draws trams as dots. A null row (a vehicle that appears later) is NOT IN SPEC, proposed in contracts/chunks.md.
+          items:
+            type: [array, "null"]
+        d:
+          type: array
+          description: One array per later step, one row per vehicle whose position changed. Each row is idx, dlat, dlon, or idx, null when the vehicle leaves. No bearing.
+          items:
+            type: array
+            items:
+              type: array
+
+    Stats:
+      type: object
+      description: Counters from the manifest plus app state. All counters are computed, never typed by hand.
+      required:
+        - snapshots
+        - positions
+        - stop_updates
+        - trips
+        - days
+        - jams
+        - lead
+        - jams_per_day
+        - jams_per_day_max
+        - first_ts
+        - last_ts
+        - build
+        - detector_version
+        - feed_ok
+        - featured_jam_id
+        - betterstack
+      properties:
+        snapshots:
+          type: integer
+        positions:
+          type: integer
+        stop_updates:
+          type: integer
+        trips:
+          type: integer
+        days:
+          type: integer
+        jams:
+          type: integer
+          description: >-
+            Tram jams detected by the batch pass since `first_ts` (every Prague day before today; today's live jams are not counted). All jams count: owners,
+            attached and minor. A lone-tram flag is not a jam. The placeholder `{jams_total}`.
+            The same number as `lead.n_jams`. Example: `212`.
+        lead:
+          $ref: "./schemas/derived.json#/$defs/Lead"
+        jams_per_day:
+          type: array
+          description: >-
+            One entry per recorded day, from the batch pass. The owner reads it at milestone M3,
+            13:45. Empty before the batch pass has run.
+          items:
+            $ref: "./schemas/derived.json#/$defs/JamsPerDay"
+        jams_per_day_max:
+          description: >-
+            Owner jams (creates) on the busiest fully recorded day with floor `major`: the
+            highest `owners` among the fully recorded days of `jams_per_day` (not the first, partial day, and not today; `contracts/betterstack.md` section 8.1). The placeholder `{jams_per_day_max}`. Day rule,
+            decided at milestone M3, 13:45: if it is 12 or fewer, `BETTERSTACK_AUTOPOST=true`.
+            Else autopost stays off for the day. The floor is always `major`, in the batch pass
+            and live; nothing moves it on the day. The limit of 12 is a design choice,
+            UNMEASURED. The flag rides on the next planned deploy after 13:45, the final deploy
+            at the latest, and never causes a restart of its own. The count is an upper bound on
+            jams: the batch pass does not read guard G1. Null before the batch pass has run, or
+            when no day is fully recorded (assumed).
+          type: [integer, "null"]
+          minimum: 0
+        first_ts:
+          type: [string, "null"]
+          format: date-time
+          description: >-
+            Null until the first upload; the counters are then 0.
+            `first_ts` of the manifest = `min(snapshot_ts)` in the lake. `snapshot_ts` is epoch
+            seconds, so UTC (MEASURED 3 Dec 2026). Copied from the manifest string unchanged
+            (contracts/conventions.md, Times rule 4). Every screen shows it in Prague time. The
+            placeholder `{first_ts}`.
+          examples: ["2026-11-29T23:00:04+00:00"]
+        last_ts:
+          type: [string, "null"]
+          format: date-time
+          description: "`last_ts` of the manifest, copied from the manifest string unchanged (contracts/conventions.md, Times rule 4). Null until the first upload; the counters are then 0."
+          examples: ["2026-12-09T12:41:20+00:00"]
+        build:
+          $ref: "#/components/schemas/BuildState"
+        detector_version:
+          type: integer
+        feed_ok:
+          type: boolean
+        featured_jam_id:
+          description: >-
+            The `jam_id` of the featured event: the first row of derived/demo_candidates.json
+            until the owner's `POST /admin/incident/{jam_id}` names another jam, which then
+            stays featured. Null before the batch pass has run (assumed).
+          oneOf:
+            - $ref: "./schemas/incident.json#/$defs/JamId"
+            - type: "null"
+        betterstack:
+          type: object
+          description: The Better Stack state shown on screen. Rules in contracts/betterstack.md.
+          required: [autopost, dry_run, paused, open_n, breaker_tripped]
+          properties:
+            autopost:
+              type: boolean
+              description: BETTERSTACK_AUTOPOST.
+            dry_run:
+              type: boolean
+              description: BETTERSTACK_DRY_RUN.
+            paused:
+              type: boolean
+              description: Set by `POST /admin/betterstack/pause`.
+            open_n:
+              type: integer
+              minimum: 0
+              description: >-
+                Entries of derived/incidents.json in state open or pending with mode live: the
+                count of the max-open guard (contracts/betterstack.md, section 8); at most
+                BETTERSTACK_MAX_OPEN.
+              examples: [1]
+            breaker_tripped:
+              type: boolean
+              description: >-
+                True after 6 creates in any 60 min. It stays true until
+                `POST /admin/betterstack/resume`. While it is true, nothing is created.
+        obs_version:
+          type: integer
+          description: STRETCH (S7).
+          x-tier: STRETCH
+        stale_days:
+          type: array
+          description: STRETCH (S7). Stays empty without the observed pass.
+          x-tier: STRETCH
+          items:
+            type: string
+
+    BuildState:
+      type: string
+      enum: [idle, running, interrupted]
+      description: >-
+        running: the build's background process is alive. interrupted: the marker is there with
+        no live build. idle: otherwise.
+
+    Healthz:
+      type: object
+      required: [build, feed_ok]
+      properties:
+        build:
+          $ref: "#/components/schemas/BuildState"
+        feed_ok:
+          type: boolean
+
+    Events:
+      type: object
+      x-tier: STRETCH
+      required: [next_seq, events]
+      properties:
+        next_seq:
+          type: integer
+        events:
+          type: array
+          items:
+            type: object
+            required: [seq, ts, type, data]
+            properties:
+              seq:
+                type: integer
+              ts:
+                type: string
+                format: date-time
+              type:
+                type: string
+                enum: [jam, incident, tool_call]
+                description: >-
+                  jam: any detector transition (data.type is watch, incident, growing, clearing
+                  or cleared; watch only with STRETCH S0d). incident: a result of the Better
+                  Stack writer. tool_call: exists only with the MCP server, which is mounted in
+                  the same process.
+              data:
+                type: object
+
+    EvidenceRows:
+      type: object
+      x-tier: STRETCH
+      x-invented: The spec says "the raw rows behind one number" and gives no body shape.
+      required: [evidence_id, table, rows]
+      properties:
+        evidence_id:
+          type: string
+        table:
+          type: string
+        rows:
+          type: array
+          items:
+            type: object

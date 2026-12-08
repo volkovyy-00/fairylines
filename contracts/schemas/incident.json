@@ -1,0 +1,401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "incident.json",
+  "title": "Fairy Lines jam contracts: per-jam file, live jam list, day jam list",
+  "tier": "CORE",
+  "description": "Tier: CORE. This file is the single source for these three shapes; the tables of old spec section 4 are gone from docs/SPEC.md. Detector rules: contracts/detector.yaml and contracts/components.md, section 7.4. STRETCH parts are marked where they stand: WATCH (S0d), the 60 s forecast re-run (S0c), stored forecasts of every past jam (S8), comment messages (S3). Root = the per-jam file (derived/jams/{jam_id}.json, served by GET /api/incident/{jam_id}). $defs also hold the body of GET /api/incidents/live and of GET /api/anomalies/{day}. Every example value is a placeholder: example, not real data.",
+  "$ref": "#/$defs/JamFile",
+  "$defs": {
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 with an explicit offset. Jam and anomaly times are Prague local time with +01:00. Storage-derived values stay UTC with Z. Offset rules: contracts/conventions.md.",
+      "examples": ["{ts}"]
+    },
+    "EdgeKey": {
+      "type": "string",
+      "pattern": "^[^>@/:]+>[^>@/:]+$",
+      "description": "Directed platform pair from the timetable: stop_id>stop_id. Stop names are display only.",
+      "examples": ["{stop_a}>{stop_b}"]
+    },
+    "JamId": {
+      "type": "string",
+      "pattern": "^[^>@/:]+>[^>@/:]+@[0-9]{8}T[0-9]{6}Z$",
+      "description": "{jam_key}@{first INCIDENT time, UTC, YYYYMMDDTHHMMSSZ}. Same live and in batch. The time inside a jam_id is UTC. In a URL path, and in the jam parameter of a page URL, '>' is sent as %3E and '@' as %40. On disk the file name is the raw jam_id.",
+      "examples": ["{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}"]
+    },
+    "Kind": {
+      "type": ["string", "null"],
+      "enum": ["betterstack", "replayed_detection", "dry_run", "failed", null],
+      "description": "null: an open live jam that was not sent (below the severity floor, attached to another jam by part_of, or suppressed by a guard); it has no Better Stack card of its own. betterstack: a real Better Stack incident exists for this jam. replayed_detection: found by the batch pass over the recording, no Better Stack incident existed then. dry_run: the writer ran with BETTERSTACK_DRY_RUN on, nothing was sent. failed: the Better Stack call failed."
+    },
+    "Mode": {
+      "type": "string",
+      "enum": ["live", "replay"]
+    },
+    "SeverityLevel": {
+      "type": "string",
+      "enum": ["minor", "major", "critical"],
+      "description": "Levels are defined once, in contracts/severity.md."
+    },
+    "DetectorState": {
+      "type": "string",
+      "enum": ["WATCH", "INCIDENT", "GROWING", "CLEARING", "CLEARED"],
+      "description": "WATCH is STRETCH (S0d). In CORE no WATCH transition is written and watch[] is always empty."
+    },
+    "Gap": {
+      "type": "object",
+      "description": "One recorder gap. Copied from lake/manifest.json gaps[] by the batch pass, converted to Prague +01:00 (conventions.md). Stillness is never bridged across a gap.",
+      "examples": [{ "from": "2026-12-09T12:03:10+01:00", "to": "2026-12-09T12:04:30+01:00" }],
+      "required": ["from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "$ref": "#/$defs/Timestamp" },
+        "to": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "Transition": {
+      "type": "object",
+      "required": ["ts", "state", "signals"],
+      "additionalProperties": false,
+      "properties": {
+        "ts": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "snapshot_ts of the snapshot that satisfied the rule. Never a time seen in hindsight."
+        },
+        "state": { "$ref": "#/$defs/DetectorState" },
+        "signals": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["E1", "E2"] },
+          "description": "The signals that held at this transition (contracts/detector.yaml). An INCIDENT transition always holds E1 and E2."
+        }
+      }
+    },
+    "ObservedMinute": {
+      "type": "object",
+      "description": "REAL. One entry per Prague wall-clock minute while the jam is open: the last tick inside that minute, with the trams the detector saw standing.",
+      "required": ["ts", "n_queued", "vehicles", "lines"],
+      "additionalProperties": false,
+      "properties": {
+        "ts": { "$ref": "#/$defs/Timestamp" },
+        "n_queued": { "type": "integer", "minimum": 0 },
+        "vehicles": { "type": "array", "items": { "type": "string", "examples": ["{vehicle_id}"] } },
+        "lines": { "type": "array", "items": { "type": "string", "examples": ["22"] }, "description": "Line labels of the standing trams in that tick, short form (contracts/conventions.md, Ids and labels)." }
+      }
+    },
+    "ForecastFrame": {
+      "type": "object",
+      "description": "MODELLED. One Snowdrift frame.",
+      "required": ["plus_min", "held", "edges", "lines", "queue_m"],
+      "additionalProperties": false,
+      "properties": {
+        "plus_min": { "type": "integer", "enum": [0, 10, 20, 30], "description": "Minutes after asof. 0 = now." },
+        "held": { "type": "integer", "minimum": 0, "description": "Held trams." },
+        "edges": { "type": "array", "items": { "$ref": "#/$defs/EdgeKey" }, "description": "Edges the queue reaches." },
+        "lines": { "type": "array", "items": { "type": "string", "examples": ["22"] }, "description": "Lines hit, short form (contracts/conventions.md, Ids and labels)." },
+        "queue_m": { "type": "number", "minimum": 0, "description": "Metres of queue." }
+      }
+    },
+    "Forecast": {
+      "type": "object",
+      "description": "MODELLED. CORE: a live jam holds one forecast, made once at t_detect. STRETCH (S0c): the forecast is re-run every 60 s for an open live jam, and the file then holds the one made at t_detect plus the newest one. A past jam has one only if it is the featured event (made as of t_detect on the timetable alone). STRETCH (S8): stored forecasts for every past jam.",
+      "required": ["asof", "delay_source", "frames"],
+      "additionalProperties": false,
+      "properties": {
+        "asof": { "$ref": "#/$defs/Timestamp" },
+        "delay_source": { "type": "string", "enum": ["live", "timetable"] },
+        "frames": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ForecastFrame" },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "Frames at now, +10, +20, +30."
+        }
+      }
+    },
+    "Message": {
+      "type": "object",
+      "description": "The text the Better Stack writer sent, or with sent false would have sent. kind and mode are fields of the jam file, not of a message.",
+      "required": ["ts", "type", "title", "body", "sent"],
+      "additionalProperties": false,
+      "properties": {
+        "ts": { "$ref": "#/$defs/Timestamp" },
+        "type": {
+          "type": "string",
+          "enum": ["create", "resolve"],
+          "description": "CORE: create and resolve. STRETCH (S3) adds comment entries on growth; that value is not part of the CORE enum."
+        },
+        "title": { "type": "string", "examples": ["{text}"] },
+        "body": { "type": "string", "examples": ["{text}"] },
+        "sent": { "type": "boolean", "description": "true: sent to Better Stack. false: would have been sent." }
+      }
+    },
+    "Official": {
+      "type": "object",
+      "description": "The official alert matched to the jam, and its time. The time is the open feed's own timestamp of the first version with the alert. Matching rule: inside the window from 15 min before the stall to 60 min after it clears, an alert is matched in one of two ways. Stop match: the alert's text (alerts.header) holds a stop name of the jam (from_name or to_name), compared without case and without diacritics, or alerts.stop_ids holds a stop of the jam. Line match: the alert names a line of the jam (alerts.route_ids) and no stop of it. The alert taken is the stop-matched alert with the earliest feed timestamp of its first version; if there is none, the line-matched alert with the earliest one. match stores which it was. A lead is counted only on a stop match: a general notice that lists many lines can match any jam on those lines, so a line match earns no lead (outcome R). The recorder polls the alerts feed every 60 s and stores a version only when the body differs from the last one stored; alerts.snapshot_ts is the feed's own header time, not the fetch time (VERIFIED from source, 3 Dec 2026, see lead.alerts_table_note in contracts/detector.yaml). So first_seen is the open feed's own timestamp of the first version with the alert. The feed's alerts carried no stop ids (0 of 645 stored rows, MEASURED 3 Dec 2026), so a stop match comes from the header text. The on-screen line {lead_outcome} is chosen from outcome. The app shows it for every jam whose official is not null (every replay jam). Under it, when an alert was matched (outcome A, B or R), the app shows one info line with both times: 'FEED {alert_seen} · ALERT START {alert_start}'. {alert_seen} is first_seen, shown HH:MM:SS Prague time. {alert_start} is alert_start, shown HH:MM Prague time; when it is null the line shows only the FEED part. The deck never shows or speaks anything about the open feed: an alert's own start time can lie before our fire time, so a 'we were first' claim is not safe on stage.",
+      "required": ["alert_id", "first_seen", "alert_start", "match", "outcome", "lead_min", "lead_s"],
+      "additionalProperties": false,
+      "properties": {
+        "alert_id": { "type": ["string", "null"], "examples": ["{id}"], "description": "The id of the matched alert. Set for outcomes A, B and R. null when no alert was matched (outcome C or D)." },
+        "first_seen": { "anyOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }], "description": "The open feed's own timestamp of the first version with the alert. null when no alert was matched (outcome C or D). The placeholder {alert_seen}, shown HH:MM:SS Prague time." },
+        "alert_start": { "type": ["integer", "null"], "description": "The alert's own start time: alerts.start of that first version, epoch seconds. Stored by the batch pass. null when the alert has none, and for outcome C or D. The placeholder {alert_start}, shown HH:MM Prague time in the app only. Set for outcome R too, when the alert has one." },
+        "match": { "enum": ["stop", "line", null], "description": "How the alert was matched to the jam. stop: the alert's text holds a stop name of the jam, or alerts.stop_ids holds a stop of it (outcome A or B). line: the alert names a line of the jam and no stop of it (outcome R). null: no alert was matched (outcome C or D)." },
+        "outcome": {
+          "type": "string",
+          "enum": ["A", "B", "R", "C", "D"],
+          "description": "One of five. A: OPEN FEED: {lead_min} MIN LATER (stop match, lead_min 1 or more). B: OPEN FEED HAD IT · WE CONFIRM (stop match, lead_min under 1). R: OPEN FEED: RELATED ALERT (line match only; no minutes are shown). C: OPEN FEED: NO ALERT AT ALL (no alert matched in the window). D: OPEN FEED: NOT MEASURABLE."
+        },
+        "lead_s": { "type": ["integer", "null"], "description": "Signed seconds: first_seen - t_detect - 60. The 60 s is the poll interval, taken off as a margin in our disfavour. Positive: the open feed was later than our detection. Negative: the open feed was first. null unless an alert was matched on a stop and the window was measurable (outcome A or B). null for outcome R: a line match earns no lead." },
+        "lead_min": { "type": ["integer", "null"], "description": "lead_s in signed whole minutes. It can be negative (the open feed was first). null when lead_s is null, so for outcomes R, C and D. official.lead_min is lead_s / 60 in whole minutes, rounded toward zero: 119 s gives 1 and -119 s gives -1. The placeholder {lead_min}." }
+      }
+    },
+    "BetterStackAnswer": {
+      "type": "object",
+      "description": "The stored answer of the Better Stack API. Never a made-up id. Field facts in contracts/betterstack.md.",
+      "required": ["incident_id", "url", "status", "created_at", "resolved_at", "http", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "incident_id": { "type": ["string", "null"], "examples": ["{id}"] },
+        "url": { "type": ["string", "null"], "examples": ["https://uptime.betterstack.com/team/0000/incidents/123456789"], "description": "The incident page of Better Stack, built by the writer from BETTERSTACK_INCIDENT_URL by replacing {incident_id}; null when the variable is empty, when incident_id is null (dry_run, failed) or the jam is a replay. The app shows \"Open in Better Stack\" only when url is not null and mode is live." },
+        "status": { "type": "string", "examples": ["{status}"], "description": "As Better Stack returned it: the resolve answer's value once the incident is resolved, else the create answer's. Live and replay alike." },
+        "created_at": { "type": "string", "examples": ["{ts}"], "description": "As Better Stack returned it, from the create answer. A resolve never changes it." },
+        "resolved_at": { "type": ["string", "null"], "examples": ["{ts}"], "description": "As Better Stack returned it, from the resolve answer; null until the incident is resolved. Live and replay alike (the replay post resolves at once)." },
+        "http": { "type": "integer", "description": "HTTP status code of the call." },
+        "error": { "type": ["string", "null"], "description": "Raw error text, or null." }
+      }
+    },
+    "Area": {
+      "type": "object",
+      "description": "CORE, display only. Derived from part_of. Set for every owner jam (part_of null, and one incident was created for it or would be); null for every other jam. It is a headline only: '{area_trams} trams stuck near {area_name}'. Nothing is detected, ranked, posted or forecast from it. Rule: the area of an owner jam = the owner plus the jams attached to it (their part_of is the owner's jam_id). area.name = the owner's stop name (from_name or to_name) that appears in more of the attached jams; tie, or no jam attached: from_name. Full rule: area in contracts/detector.yaml.",
+      "required": ["name", "jam_ids", "trams_n", "lines"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "description": "A stop name. The placeholder {area_name}.", "examples": ["{name}"] },
+        "jam_ids": { "type": "array", "items": { "$ref": "#/$defs/JamId" }, "description": "The owner and the jams attached to it. The owner is one of them." },
+        "trams_n": { "type": "integer", "minimum": 0, "description": "Distinct vehicles in the members of those jams. The placeholder {area_trams}." },
+        "lines": { "type": "array", "items": { "type": "string", "examples": ["22"] }, "description": "The union of the lines of those jams, short form (contracts/conventions.md). The placeholder {area_lines}." }
+      },
+      "examples": [
+        { "name": "{name}", "jam_ids": ["{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}"], "trams_n": 0, "lines": ["22"] }
+      ]
+    },
+    "JamFile": {
+      "type": "object",
+      "description": "The per-jam file. For a closed jam severity.level and severity.score are the highest reached; t_start and t_detect never change; on a reopen t_clear goes back to null and the transitions are appended. One file per jam; a jam is one jam_key (a directed platform pair). A jam opens only with E1 and E2: a head tram and at least 1 tram queued. There is one Better Stack incident per stop area, not per jam: the owner jam has it, and a jam with part_of set has none of its own (part_of in contracts/detector.yaml). The file carries its own names and coordinates (lat/lon = where the head tram stands), so a past jam still draws a mark at its lat/lon even where today's topology lacks its edge; the red stretch is drawn only when the edge is in today's topology (contracts/design/map-api.ts, MapJam). Cache: open jam and the featured jam s-maxage=10, any other closed jam s-maxage=3600, never immutable (contracts/cache-headers.md).",
+      "required": [
+        "jam_id", "jam_key", "kind", "mode", "detector_version",
+        "from_name", "to_name", "lat", "lon",
+        "t_start", "t_detect", "t_clear", "severity", "part_of", "area",
+        "transitions", "observed", "forecasts", "messages", "official", "betterstack"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "jam_id": { "$ref": "#/$defs/JamId" },
+        "jam_key": { "$ref": "#/$defs/EdgeKey", "description": "The directed platform pair of the head tram." },
+        "kind": { "$ref": "#/$defs/Kind" },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "detector_version": { "type": "integer", "examples": [1], "description": "detector_version of contracts/detector.yaml that wrote this file." },
+        "from_name": { "type": "string", "examples": ["{name}"] },
+        "to_name": { "type": "string", "examples": ["{name}"] },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "t_start": { "$ref": "#/$defs/Timestamp", "description": "Stall start." },
+        "t_detect": { "$ref": "#/$defs/Timestamp", "description": "First INCIDENT time." },
+        "t_clear": { "anyOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }], "description": "null while the jam is open." },
+        "severity": {
+          "type": "object",
+          "required": ["score", "level"],
+          "additionalProperties": false,
+          "properties": {
+            "score": { "type": "number", "minimum": 0, "examples": [8.5], "description": "(1 + n_queued) x blocked_min, rounded to 1 decimal, half-up, when stored or served (contracts/severity.md, choice 1). For ranking only. It sets no level." },
+            "level": { "$ref": "#/$defs/SeverityLevel", "description": "The highest level the jam has reached. It never drops." }
+          }
+        },
+        "part_of": { "$ref": "#/$defs/PartOf" },
+        "area": { "anyOf": [{ "$ref": "#/$defs/Area" }, { "type": "null" }], "description": "The stop-area headline. An object for every owner jam, so always for the featured jam; null for any other jam." },
+        "transitions": { "type": "array", "items": { "$ref": "#/$defs/Transition" } },
+        "observed": { "type": "array", "items": { "$ref": "#/$defs/ObservedMinute" }, "examples": [[{ "ts": "2026-12-09T13:45:00+01:00", "n_queued": 1, "vehicles": ["service-0-9315", "service-0-9316"], "lines": ["22"] }]], "description": "REAL. One entry per Prague wall-clock minute while the jam is open (ObservedMinute)." },
+        "forecasts": { "type": "array", "items": { "$ref": "#/$defs/Forecast" }, "description": "MODELLED. May be empty." },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/Message" } },
+        "official": { "anyOf": [{ "$ref": "#/$defs/Official" }, { "type": "null" }], "description": "null for a jam with mode live: the lead is computed only by the batch pass (contracts/detector.yaml lead.scope), and the card then shows no {lead_outcome} line and no FEED info line. An object for every jam with mode replay, e.g. outcome C with every other field null." },
+        "betterstack": { "anyOf": [{ "$ref": "#/$defs/BetterStackAnswer" }, { "type": "null" }] }
+      },
+      "examples": [
+        {
+          "jam_id": "{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}",
+          "jam_key": "{stop_a}>{stop_b}",
+          "kind": "replayed_detection",
+          "mode": "replay",
+          "detector_version": 1,
+          "from_name": "{name}",
+          "to_name": "{name}",
+          "lat": 0,
+          "lon": 0,
+          "t_start": "{ts}",
+          "t_detect": "{ts}",
+          "t_clear": "{ts}",
+          "severity": { "score": 0, "level": "minor" },
+          "part_of": null,
+          "area": null,
+          "transitions": [{ "ts": "{ts}", "state": "INCIDENT", "signals": ["E1", "E2"] }],
+          "observed": [{ "ts": "{ts}", "n_queued": 1, "vehicles": ["{vehicle_id}", "{vehicle_id}"], "lines": ["22"] }],
+          "forecasts": [],
+          "messages": [],
+          "official": { "alert_id": null, "first_seen": null, "alert_start": null, "match": null, "outcome": "C", "lead_min": null, "lead_s": null },
+          "betterstack": null
+        }
+      ]
+    },
+    "LiveJam": {
+      "type": "object",
+      "description": "List item of GET /api/incidents/live. Open jams, plus a cleared owner jam for 15 min after CLEARED (the 10 min resolve hold plus 5).",
+      "required": [
+        "jam_id", "state", "edge", "from_name", "to_name", "area_name", "lat", "lon",
+        "t_start", "t_detect", "t_clear", "n_queued", "lines", "severity", "severity_score", "part_of", "members",
+        "kind", "mode", "incident_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "jam_id": { "$ref": "#/$defs/JamId" },
+        "state": {
+          "type": "string",
+          "enum": ["INCIDENT", "GROWING", "CLEARING", "CLEARED"],
+          "description": "The open states, plus CLEARED for a cleared owner jam kept in the list for 15 min after CLEARED. Trams at WATCH (STRETCH, S0d) are in watch[], not here: a jam_id exists only from the first INCIDENT time."
+        },
+        "edge": { "$ref": "#/$defs/EdgeKey" },
+        "from_name": { "type": "string" },
+        "to_name": { "type": "string" },
+        "area_name": { "type": "string", "examples": ["Karlovo náměstí"], "description": "The stop-area name shown for the jam: its own area's name when it is an owner jam, its owner's area name when part_of is set, otherwise from_name. Never null." },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "t_start": { "$ref": "#/$defs/Timestamp" },
+        "t_detect": { "$ref": "#/$defs/Timestamp" },
+        "t_clear": { "anyOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }], "description": "null while the jam is open; the CLEARED time once state is CLEARED." },
+        "n_queued": { "type": "integer", "minimum": 0, "description": "Trams standing behind the head at this tick. 1 or more when the jam opens. It can be 0 later, until the jam is CLEARED." },
+        "lines": { "type": "array", "items": { "type": "string" } },
+        "severity": { "$ref": "#/$defs/SeverityLevel", "examples": ["major"], "description": "The highest level word the jam reached (contracts/severity.md); the score that ranks jams of one level is severity_score." },
+        "severity_score": { "type": "number", "minimum": 0, "examples": [8.5], "description": "The highest score the jam reached, (1 + n_queued) x blocked_min, capped as in severity.md, rounded to 1 decimal, half-up, when stored or served (contracts/severity.md, choice 1); sorts jams inside one level." },
+        "part_of": { "$ref": "#/$defs/PartOf" },
+        "members": { "type": "array", "items": { "type": "string", "examples": ["{vehicle_id}"] }, "description": "Vehicle ids of the trams of the jam, head first. The map draws them as STALLED only while state is not CLEARED; once CLEARED they are drawn normally (contracts/components.md 7.9)." },
+        "kind": { "$ref": "#/$defs/Kind", "description": "null for an open live jam that the writer has not sent (below the floor, attached, pending or suppressed): see Kind." },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "incident_id": { "type": ["string", "null"], "description": "The Better Stack incident id of this jam's own incident, as their API returned it, or null. Never made up. Null for a jam with part_of set: its card reads the owner's incident from the owner jam." }
+      }
+    },
+    "PartOf": {
+      "anyOf": [{ "$ref": "#/$defs/JamId" }, { "type": "null" }],
+      "examples": ["U163Z2P>U237Z1P@20261209T124500Z", null],
+      "description": "The jam_id of the owner jam whose Better Stack incident covers this jam, or null. Set by the shared step function, so it is the same live and in the batch pass. Attach test, run on every tick while the jam is open, part_of is null and it owns no incident (contracts/detector.yaml, part_of rule): it shares a stop name with an owner jam that is not yet CLEARED, or that was CLEARED 600 s ago or less (part_of_window_s in contracts/detector.yaml); then part_of is that owner and nothing is sent. Otherwise the normal rule holds: at or above the floor the jam becomes an owner, a new incident. The window runs on the detector's event times, never on Better Stack state. Once set it never changes. The owner's incident is resolved 600 s after the owner is CLEARED (the first poll whose snapshot_ts is at or after the CLEARED time + 600 s), even if an attached jam is still open. That jam keeps part_of and its card line, and never creates an incident of its own. If a stall fires again on the owner's jam_key inside those 600 s, the jam reopens and stays the owner of the same incident: no new create, the pending resolve is dropped, the window starts again at the next CLEARED, and jams attached before stay attached. After the window has run out, a later stall is a new jam. A jam with part_of set never creates, comments on or resolves anything in Better Stack. Its card shows one line, 'part of #{incident_id}' (the owner's incident), instead of its own incident lines. In dry run or after a failed call the line is 'part of {owner from_name} → {owner to_name}', with the same dry-run or failure wording as the owner's card. Rule: part_of in contracts/detector.yaml."
+    },
+    "TramFlag": {
+      "type": "object",
+      "description": "One lone-tram flag (lone_flag in contracts/detector.yaml). A tram in service, not head or member of an open jam, that has stood for 600 s (10 min) or more on the E1 stall clock (design choice). It is not a jam.",
+      "required": ["vehicle_id", "line", "lat", "lon", "since_ts", "still_s", "jam_key"],
+      "additionalProperties": false,
+      "properties": {
+        "vehicle_id": { "type": "string", "examples": ["{vehicle_id}"] },
+        "line": { "type": "string", "examples": ["22"], "description": "Line label of the tram, short form (contracts/conventions.md, Ids and labels)." },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "since_ts": { "$ref": "#/$defs/Timestamp", "description": "The start of the stall clock: the anchor fix, or at a stop the scheduled departure if that is later." },
+        "still_s": { "type": "integer", "minimum": 600, "description": "Still time on that clock, in seconds." },
+        "jam_key": { "$ref": "#/$defs/EdgeKey", "description": "Contract choice: the directed platform pair the tram stands on, in the jam_key format. It names no jam." }
+      },
+      "examples": [
+        { "vehicle_id": "{vehicle_id}", "line": "22", "lat": 0, "lon": 0, "since_ts": "{ts}", "still_s": 600, "jam_key": "{stop_a}>{stop_b}" }
+      ]
+    },
+    "LiveIncidents": {
+      "type": "object",
+      "description": "Body of GET /api/incidents/live. Cache-Control: public, s-maxage=10.",
+      "required": ["ts", "feed_ok", "detector_version", "jams", "watch", "no_signal", "bus_stalled", "tram_flags"],
+      "additionalProperties": false,
+      "properties": {
+        "ts": { "$ref": "#/$defs/Timestamp" },
+        "feed_ok": { "type": "boolean", "description": "false: the feed is unhealthy, nothing opens and nothing resolves." },
+        "detector_version": { "type": "integer", "examples": [1], "description": "detector_version of contracts/detector.yaml that the live detector runs." },
+        "jams": { "type": "array", "items": { "$ref": "#/$defs/LiveJam" } },
+        "watch": {
+          "type": "array",
+          "x-tier": "STRETCH (S0d)",
+          "description": "Trams at WATCH (map only). STRETCH (S0d). In CORE this array is always empty; the key is still sent.",
+          "items": {
+            "type": "object",
+            "required": ["edge", "vehicle_id"],
+            "additionalProperties": false,
+            "properties": {
+              "edge": { "$ref": "#/$defs/EdgeKey" },
+              "vehicle_id": { "type": "string" }
+            }
+          }
+        },
+        "no_signal": { "type": "array", "items": { "type": "string" }, "description": "Vehicle ids with no fresh fix for 300 s." },
+        "bus_stalled": { "type": "array", "items": { "type": "string" }, "x-tier": "CORE", "description": "CORE (row 5). Bus and trolleybus vehicle ids with the flag: in service and within 50 m for 7,200 s (2 h) or more (UNMEASURED threshold, contracts/detector.yaml). Listed only: the map draws trams only, so a flagged bus gets no marker. A flag never opens a jam and never reaches Better Stack." },
+        "tram_flags": { "type": "array", "items": { "$ref": "#/$defs/TramFlag" }, "x-tier": "CORE", "description": "CORE (rows 4 and 5). Lone-tram flags. The map draws each one as one small marker (dark core, ice ring). A flag is not a jam: no jam record, no event, no Better Stack call, no door, no mark on the history track, and it is in no jam counter. Live only: the batch pass stores no flags and the replay draws none." }
+      },
+      "examples": [
+        {
+          "ts": "{ts}",
+          "feed_ok": true,
+          "detector_version": 1,
+          "jams": [],
+          "watch": [],
+          "no_signal": [],
+          "bus_stalled": [],
+          "tram_flags": []
+        }
+      ]
+    },
+    "AnomalyJam": {
+      "type": "object",
+      "description": "List item of GET /api/anomalies/{day}. For a closed jam: n_queued = the highest value reached, lines = the union over the jam's life, severity and severity_score = the highest reached; t_start and t_detect never change; on a reopen t_clear goes back to null and the transitions are appended.",
+      "required": ["jam_id", "edge", "from_name", "to_name", "t_start", "t_detect", "t_clear", "n_queued", "lines", "severity", "severity_score", "part_of", "kind", "area_name"],
+      "additionalProperties": false,
+      "properties": {
+        "jam_id": { "$ref": "#/$defs/JamId", "examples": ["U163Z2P>U237Z1P@20261209T124500Z"], "description": "The jam_id of the jam, the same field name as in the live list and the per-jam file." },
+        "edge": { "$ref": "#/$defs/EdgeKey" },
+        "from_name": { "type": "string" },
+        "to_name": { "type": "string" },
+        "t_start": { "$ref": "#/$defs/Timestamp" },
+        "t_detect": { "$ref": "#/$defs/Timestamp" },
+        "t_clear": { "anyOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "n_queued": { "type": "integer", "minimum": 0, "examples": [4], "description": "For a closed jam the highest n_queued reached over its life." },
+        "lines": { "type": "array", "items": { "type": "string", "examples": ["22"] }, "description": "For a closed jam the union of its lines over its life, short form (contracts/conventions.md)." },
+        "severity": { "$ref": "#/$defs/SeverityLevel", "examples": ["major"], "description": "The highest level word the jam reached (contracts/severity.md), as in LiveJam; the score that ranks jams of one level is severity_score." },
+        "severity_score": { "type": "number", "minimum": 0, "examples": [8.5], "description": "The highest score the jam reached, (1 + n_queued) x blocked_min, capped as in severity.md, rounded to 1 decimal, half-up, when stored or served (contracts/severity.md, choice 1); sorts jams inside one level." },
+        "part_of": { "$ref": "#/$defs/PartOf" },
+        "kind": { "$ref": "#/$defs/Kind" },
+        "area_name": { "type": "string", "examples": ["Karlovo náměstí"], "description": "The stop-area name shown for the jam: its own area's name when it is an owner jam, its owner's area name when part_of is set, otherwise from_name. Never null. The batch pass also puts it on every mark of derived/history/index.json.gz; the jam Half sheet's 'Jams here since {first_day}' row lists the marks with the same area_name, and is hidden when the jam is the only jam recorded with that area_name." }
+      }
+    },
+    "AnomalyDay": {
+      "type": "object",
+      "description": "Body of GET /api/anomalies/{day}. Built from derived/anomalies.parquet for a past day; for today, from the per-jam files with mode live whose t_start has today's Prague date (contracts/module-interfaces.md, run_batch). Cache-Control: past day public, s-maxage=3600; today public, s-maxage=60. The day picker (one bulb per recorded day; tapping a bulb opens that day in the rewinder) is CORE and reads GET /api/history/index. The featured door is CORE. The jump from another day's bulb to that day's worst jam is STRETCH (S2).",
+      "required": ["day", "partial", "jams", "door", "gaps"],
+      "additionalProperties": false,
+      "properties": {
+        "day": { "type": "string", "format": "date", "description": "YYYY-MM-DD, Prague local.", "examples": ["{YYYY-MM-DD}"] },
+        "partial": { "type": "boolean", "description": "Marks the first day of the recording." },
+        "jams": { "type": "array", "items": { "$ref": "#/$defs/AnomalyJam" } },
+        "door": {
+          "anyOf": [{ "$ref": "#/$defs/JamId" }, { "type": "null" }],
+          "description": "The day's worst REAL detected owner jam (part_of null, level at or above the floor) in the order of contracts/severity.md, or null. With null the screen says the day has no qualifying jam."
+        },
+        "gaps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Gap" },
+          "description": "The recorder gaps of this day, from the manifest."
+        }
+      },
+      "examples": [
+        {
+          "day": "{YYYY-MM-DD}",
+          "partial": false,
+          "jams": [],
+          "door": null,
+          "gaps": [{ "from": "{ts}", "to": "{ts}" }]
+        }
+      ]
+    }
+  }
+}

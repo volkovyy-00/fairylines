@@ -1,0 +1,44 @@
+{
+  "tier": "CORE",
+  "note": "Closure presets for \"Block the track here\". This file is the single source for them. Route and response: GET /api/closure/{t}/{target}/{minutes} in contracts/openapi.yaml. Only the two SOURCED examples are named here: one trunk edge and one single-line edge. They are timetable facts, not event facts. Their edge keys are not typed by hand: the build resolves them from the timetable by stop name (the busiest matching platform pair). The remaining presets are generated on the day from the segment graph by the rule in \"generate\". A test on the day checks that every preset resolves in the 9 Dec GTFS and returns 61 frames. Served as `GET /api/presets`; `target_stop_names` and `resolve` are build inputs and are not served.",
+  "item_shape": "{id, label, target_kind, target, minutes}. target_kind = edge or stop_area, and every preset states it. target = one edge key (stop_id>stop_id) for edge, or one stop-area key (area:{stop_id}) for stop_area; formats in contracts/openapi.yaml. minutes = 10, 20, 30 or 60. Every preset in this file is of kind edge.",
+  "presets": [
+    {
+      "id": "trunk-karlovo-moran",
+      "label": "Karlovo nám. to Moráň",
+      "target_kind": "edge",
+      "target": "{edge_key resolved at build time from the timetable}",
+      "target_stop_names": ["Karlovo náměstí", "Moráň"],
+      "minutes": 30
+    },
+    {
+      "id": "single-cechuv-malostranska",
+      "label": "Čechův most to Malostranská",
+      "target_kind": "edge",
+      "target": "{edge_key resolved at build time from the timetable}",
+      "target_stop_names": ["Čechův most", "Malostranská"],
+      "minutes": 30
+    }
+  ],
+  "sourced_facts": {
+    "tag": "SOURCED: public PID GTFS, timetable of Wed 9 Dec 2026, 17:00-18:00",
+    "trunk-karlovo-moran": {"kind": "trunk edge", "trams_per_h": 60, "lines": 7},
+    "single-cechuv-malostranska": {"kind": "single-line edge", "trams_per_h": 7, "lines": 1}
+  },
+  "resolve": {
+    "rule": "For a preset with target_stop_names [from, to]: take every edge of derived/segment_graph.json whose from_name equals the first name and whose to_name equals the second. If there is one, its id is the target. If there are several (several platforms share a stop name), take the one with the most scheduled trams_per_h in the hour 17:00-18:00 local; on a tie take the smallest edge id as text. If there is none, the preset is dropped and the test on the day fails.",
+    "warning": "The 60 trams/h on 7 lines is the flow into Moráň from two approach platforms at Karlovo náměstí. One edge key is one platform pair, so the resolved edge may carry fewer than 60 trams/h and fewer than 7 lines. The label is names only (Preset.label, schemas/derived.json). The numbers shown under it (Preset trams_per_h, lines_n) are those of the resolved edge, read from the segment graph, not the numbers in \"sourced_facts\"."
+  },
+  "generate": {
+    "when": "On the day, at API startup, after the segment graph is built.",
+    "rule": "Take the N busiest edges of the segment graph by scheduled trams_per_h in the hour 17:00-18:00 local of the service date. Skip any edge already used by a named preset. On a tie take the smaller edge id as text.",
+    "n": 10,
+    "minutes": 30,
+    "id_pattern": "busy-{rank}",
+    "label_pattern": "{from_name} to {to_name}",
+    "target_kind": "edge",
+    "target": "{edge id from the segment graph}",
+    "pinned": "Every preset, named or generated, is computed at startup and pinned in the closure cache.",
+    "status": "Fixed by the old spec section 4 contract table, now held here: the 10 busiest edges of 17:00-18:00. Proposed here, for the owner to confirm: 30 minutes as the default, the tie rule, the id and label patterns."
+  }
+}

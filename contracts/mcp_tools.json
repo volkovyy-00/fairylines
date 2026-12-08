@@ -1,0 +1,84 @@
+{
+  "tier": "STRETCH",
+  "stretch_row": "S12",
+  "source": "This file is the single source for the MCP tools; the MCP paragraph of old spec section 4 is gone from docs/SPEC.md. Component: contracts/components.md, section 7.7. Route: /mcp in contracts/openapi.yaml.",
+  "note": "Four read-only tools. Each maps to one existing endpoint. No tool can cause a Better Stack write. Every result carries a modelled true|false flag per number and a short human summary. The server is mounted in the same process as the API; a tool_call event exists only with it. Endpoint /mcp sends no-store, is limited to 30 calls per minute per IP and shares the 2-process compute pool with closures. Every example value is a placeholder: example, not real data.",
+  "tools": [
+    {
+      "name": "live_incidents",
+      "description": "The open tram jams right now, plus a cleared owner jam for 15 min: the body of /api/incidents/live. Observed data (REAL).",
+      "endpoint": "GET /api/incidents/live",
+      "result_schema": "schemas/incident.json#/$defs/LiveIncidents",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "explain_incident",
+      "description": "One jam in full: the per-jam file plus a short human summary. Observed standing trams are REAL; forecast frames are MODELLED.",
+      "endpoint": "GET /api/incident/{jam_id}",
+      "result_schema": "schemas/incident.json#/$defs/JamFile",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jam_id": {
+            "type": "string",
+            "description": "{stop_id}>{stop_id}@{YYYYMMDDTHHMMSSZ}. The time is the first INCIDENT time, UTC. Not percent-encoded here.",
+            "examples": ["{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}"]
+          }
+        },
+        "required": ["jam_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "blast_radius",
+      "description": "The Snowdrift of one jam: its forecast frames at now, +10, +20 and +30 min (MODELLED) and its observed standing trams (REAL), kept apart. Both come from the per-jam file. A past jam other than the featured one has no stored forecast unless STRETCH S8 is built.",
+      "endpoint": "GET /api/incident/{jam_id}",
+      "result_schema": "schemas/incident.json#/$defs/JamFile (forecasts[] and observed[] only)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jam_id": {
+            "type": "string",
+            "description": "{stop_id}>{stop_id}@{YYYYMMDDTHHMMSSZ}.",
+            "examples": ["{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}"]
+          }
+        },
+        "required": ["jam_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "simulate_closure",
+      "description": "Block the track here: the closure response with 61 one-minute frames. MODELLED. A scenario the caller chose, not something that happened.",
+      "endpoint": "GET /api/closure/{t}/{target}/{minutes}",
+      "result_schema": "openapi.yaml#/components/schemas/ClosureResponse",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "One edge key (stop_id>stop_id): that one direction. Or one stop-area key (area:{stop_id}): every tram platform of the stop, both directions. Format: contracts/openapi.yaml, path formats.",
+            "examples": ["{stop_a}>{stop_b}"]
+          },
+          "minutes": {
+            "type": "integer",
+            "enum": [10, 20, 30, 60],
+            "description": "How long the block lasts."
+          },
+          "at": {
+            "type": "string",
+            "pattern": "^(now|[0-9]{8}T([01][0-9]|2[0-3])[0-5][05])$",
+            "description": "Optional. The t form: now, or a Prague local 5-min mark YYYYMMDDTHHMM of today. Default now.",
+            "examples": ["now"]
+          }
+        },
+        "required": ["target", "minutes"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

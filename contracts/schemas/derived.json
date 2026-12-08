@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "derived.json",
+  "title": "Fairy Lines derived files (written by the app under DATA_DIR/derived/)",
+  "tier": "CORE",
+  "description": "Tier: CORE, with STRETCH parts marked by \"tier\": \"STRETCH\" on the definition. This file is the single source for these shapes; the contract table of old spec section 4 is gone from docs/SPEC.md. How each file is built: contracts/components.md (sections 7.2 to 7.5) and docs/PRE-DAY.md. No CORE definition reads a STRETCH one. The per-jam file derived/jams/{jam_id}.json is in schemas/incident.json. The history index derived/history/index.json.gz is in schemas/history.json. Every example value is a placeholder: example, not real data.",
+  "$defs": {
+    "SegmentGraph": {
+      "title": "derived/segment_graph.json, served as GET /api/topology",
+      "tier": "CORE",
+      "description": "One static file per service date, built at startup from the day's timetable alone, trams only. GET /api/topology returns this file for today's service date.",
+      "type": "object",
+      "required": ["service_date", "spacing_m", "edges", "stops"],
+      "additionalProperties": false,
+      "properties": {
+        "service_date": { "type": "string", "format": "date", "examples": ["{YYYY-MM-DD}"] },
+        "spacing_m": { "type": "number", "const": 35, "description": "Metres of track per tram. MODELLED." },
+        "edges": { "type": "array", "items": { "$ref": "#/$defs/Edge" } },
+        "stops": { "type": "array", "items": { "$ref": "#/$defs/Stop" } }
+      }
+    },
+    "Edge": {
+      "tier": "CORE",
+      "description": "A directed platform pair: two platforms consecutive on at least one tram trip.",
+      "type": "object",
+      "required": ["id", "from", "to", "from_name", "to_name", "length_m", "storage", "lines", "trams_per_h", "next", "geom"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[^>@/:]+>[^>@/:]+$", "description": "Edge key stop_id>stop_id; stop ids hold no colon (contracts/conventions.md, Ids and labels), as the closure Target pattern requires.", "examples": ["U163Z2P>U237Z1P"] },
+        "from": { "type": "string", "examples": ["{stop_a}"] },
+        "to": { "type": "string", "examples": ["{stop_b}"] },
+        "from_name": { "type": "string", "description": "Display only: two platforms can share a name." },
+        "to_name": { "type": "string", "description": "Display only." },
+        "length_m": { "type": "number", "exclusiveMinimum": 0, "description": "Length along the track (shape_dist_traveled)." },
+        "storage": { "type": "integer", "minimum": 1, "description": "floor(length_m / 35) trams, minimum 1. MODELLED." },
+        "lines": { "type": "array", "items": { "type": "string", "examples": ["22"] }, "description": "Line labels of the trips that run over this edge, short form (contracts/conventions.md, Ids and labels)." },
+        "trams_per_h": {
+          "type": "array",
+          "items": { "type": "number", "minimum": 0 },
+          "minItems": 24,
+          "maxItems": 24,
+          "description": "Scheduled trams per hour, one value for each local hour 0 to 23."
+        },
+        "next": { "type": "array", "items": { "type": "string" }, "description": "Edge ids a tram can enter from this edge." },
+        "geom": {
+          "type": "array",
+          "description": "Track polyline as [lat, lon] pairs.",
+          "items": { "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "minItems": 2, "maxItems": 2 }
+        }
+      }
+    },
+    "Stop": {
+      "tier": "CORE",
+      "type": "object",
+      "description": "One tram platform. Several platforms can share a name; together they are one stop area.",
+      "required": ["id", "name", "area_key", "lat", "lon"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "examples": ["{stop_id}"] },
+        "name": { "type": "string", "examples": ["{name}"] },
+        "area_key": { "type": "string", "pattern": "^area:[^>@/:]+$", "description": "The stop-area key of this platform's stop: area: plus the smallest stop id of the area's platforms, as text. The same for every platform of the area. It is a closure target (contracts/openapi.yaml, path formats).", "examples": ["area:{stop_id}"] },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" }
+      }
+    },
+    "Preset": {
+      "title": "One closure preset, an item of GET /api/presets",
+      "tier": "CORE",
+      "description": "Returned by sim.resolve_presets(graph) from contracts/presets.json, once per service date, and served by GET /api/presets (PresetList in contracts/openapi.yaml). Every preset is an edge target. The numbers under the label are computed from the resolved edge and are never asserted equal to the sourced flow into Moráň (presets.json \"warning\").",
+      "type": "object",
+      "required": ["id", "label", "target_kind", "target", "minutes", "trams_per_h", "lines_n"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "examples": ["trunk-karlovo-moran"], "description": "The stable id of the preset, from contracts/presets.json." },
+        "label": { "type": "string", "examples": ["Karlovo nám. to Moráň"], "description": "The text shown on the preset button: the two stop names of the edge." },
+        "target_kind": { "type": "string", "const": "edge", "examples": ["edge"], "description": "Always edge: every preset blocks one directed edge." },
+        "target": { "type": "string", "pattern": "^[^>@/:]+>[^>@/:]+$", "examples": ["U163Z2P>U237Z1P"], "description": "The EdgeKey of the resolved edge; it goes into the closure URL GET /api/closure/{t}/{target}/{minutes}." },
+        "minutes": { "type": "integer", "enum": [10, 20, 30, 60], "examples": [30], "description": "The block length in minutes that the preset button requests." },
+        "trams_per_h": { "type": "integer", "minimum": 0, "examples": [34], "description": "Scheduled trams per hour on that edge at the hour of the service day 17:00, from the Edge's own trams_per_h[17]." },
+        "lines_n": { "type": "integer", "minimum": 0, "examples": [4], "description": "The number of distinct lines on that edge." }
+      }
+    },
+    "AnomalyRow": {
+      "title": "derived/anomalies.parquet",
+      "tier": "CORE",
+      "description": "One row per jam, written by the batch detector pass. Every jam has a row: owners, attached jams and minor ones. A lone-tram flag is not a jam and has no row. For a closed jam: n_queued = the highest value reached, lines = the union over the jam's life, severity and severity_score = the highest reached; t_start and t_detect never change; on a reopen t_clear goes back to null and the transitions are appended. Source of GET /api/anomalies/{day} (response shape in schemas/incident.json, AnomalyDay).",
+      "x-columns": [
+        "jam_id", "jam_key", "day", "from_name", "to_name", "area_name", "lat", "lon",
+        "t_start", "t_detect", "t_clear", "n_queued", "lines",
+        "severity_score", "severity", "part_of", "kind", "mode",
+        "official_alert_id", "alert_first_seen", "lead_outcome", "evidence"
+      ],
+      "type": "object",
+      "required": [
+        "jam_id", "jam_key", "day", "from_name", "to_name", "area_name", "lat", "lon",
+        "t_start", "t_detect", "t_clear", "n_queued", "lines",
+        "severity_score", "severity", "part_of", "kind", "mode",
+        "official_alert_id", "alert_first_seen", "lead_outcome", "evidence"
+      ],
+      "properties": {
+        "jam_id": { "type": "string", "examples": ["{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}"] },
+        "jam_key": { "type": "string", "examples": ["{stop_a}>{stop_b}"] },
+        "day": { "type": "string", "format": "date", "description": "Prague local date." },
+        "from_name": { "type": "string" },
+        "to_name": { "type": "string" },
+        "area_name": { "type": "string", "examples": ["Karlovo náměstí"], "description": "The stop-area name shown for the jam, as area_name in schemas/incident.json: its own area's name when it is an owner jam, its owner's area name when part_of is set, otherwise from_name. Never null. Filled by 7.4 when the batch pass writes the row (past days); the API serves it as stored. For today there is no row: the API derives it from the per-jam files (contracts/module-interfaces.md, run_batch notes)." },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "t_start": { "type": "string", "format": "date-time" },
+        "t_detect": { "type": "string", "format": "date-time" },
+        "t_clear": { "type": ["string", "null"], "format": "date-time" },
+        "n_queued": { "type": "integer", "minimum": 0, "examples": [4], "description": "For a closed jam the highest n_queued reached over its life." },
+        "lines": { "type": "array", "items": { "type": "string", "examples": ["22"] }, "description": "For a closed jam the union of its lines over its life, short form (contracts/conventions.md)." },
+        "severity_score": { "type": "number", "minimum": 0, "examples": [8.5], "description": "(1 + n_queued) x blocked_min, blocked_min capped at 60 (contracts/severity.md), rounded to 1 decimal, half-up, when stored or served (severity.md, choice 1); for a closed jam the highest reached. For ranking only. It sets no level." },
+        "severity": { "type": "string", "enum": ["minor", "major", "critical"], "examples": ["major"], "description": "The highest level the jam reached, by queue and lines (contracts/severity.md)." },
+        "part_of": { "type": ["string", "null"], "description": "The jam_id of the owner jam whose Better Stack incident covers this jam, or null. As part_of in schemas/incident.json." },
+        "kind": { "type": ["string", "null"], "enum": ["betterstack", "replayed_detection", "dry_run", "failed", null], "examples": ["replayed_detection"], "description": "As Kind in schemas/incident.json: null for a live jam the writer has not sent (below the floor, attached, pending or suppressed), so it has no Better Stack card of its own." },
+        "mode": { "type": "string", "enum": ["live", "replay"] },
+        "official_alert_id": { "type": ["string", "null"] },
+        "alert_first_seen": { "type": ["string", "null"], "format": "date-time", "description": "The open feed's own timestamp of the first version with the alert: the first alerts.snapshot_ts (the feed's header time) of the alert matched to the jam (a stop match, or a line match when there is none; rule in incident.json, Official), in the window from 15 min before the stall to 60 min after it clears. Set for outcomes A, B and R." },
+        "lead_outcome": { "type": "string", "enum": ["A", "B", "R", "C", "D"], "description": "UNCLEAR IN SPEC: letter or full on-screen string. This contract stores the letter, as official.outcome in the per-jam file; the on-screen string {lead_outcome} is chosen from it. R is a line match only: no lead and no minutes." },
+        "evidence": { "type": "array", "items": { "type": "string" }, "description": "Evidence ids. Empty unless STRETCH S8 is built." }
+      }
+    },
+    "DemoCandidates": {
+      "title": "derived/demo_candidates.json, served as GET /admin/demo-candidates",
+      "tier": "CORE",
+      "description": "The owner-jam rows of derived/anomalies.parquet (part_of null and level at or above the floor), by the order of contracts/severity.md: level, then score, then earliest t_start, each with its official block. So the featured jam always owns its incident. featured_jam_id in /api/stats is the jam_id of the featured event ({demo_event}): the first row of this file, so the top jam of the whole recording in that order and also the door of its day, until the owner's POST /admin/incident/{jam_id} names another jam, which then stays featured. The runner-ups are simply the next rows. No file names the event by hand. UNCLEAR IN SPEC: the container is not given; this contract uses a bare array.",
+      "type": "array",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/AnomalyRow" },
+          {
+            "type": "object",
+            "required": ["official"],
+            "properties": {
+              "official": { "$ref": "incident.json#/$defs/Official" }
+            }
+          }
+        ]
+      }
+    },
+    "Lead": {
+      "title": "lead counter of /api/stats",
+      "tier": "CORE",
+      "description": "Computed by the batch pass. Shown in the app only (counters row). The deck never shows this counter or the median, and never shows or speaks anything about the open feed. The line with the median is shown only when n_with_alert is 1 or more, always with its base. On disk: lead of derived/stats.json (contracts/module-interfaces.md, State files). Counts the batch-built days only (every Prague day before today).",
+      "type": "object",
+      "required": ["median_min", "n_with_alert", "n_jams"],
+      "additionalProperties": false,
+      "properties": {
+        "median_min": { "type": ["number", "null"], "description": "Median of official.lead_min over the n_with_alert jams. Outcome R is excluded from the median. Signed: it can be negative (the open feed was first). null when n_with_alert is 0. The placeholder {median_lead_min}." },
+        "n_with_alert": { "type": "integer", "minimum": 0, "description": "Jams with outcome A or B only: an official alert was matched on a stop and the window was measurable. Outcome R (a line match only) is excluded from this count. The placeholder {lead_n}." },
+        "n_jams": { "type": "integer", "minimum": 0, "description": "Jams detected in the recording since first_ts. All jams count: owners, attached and minor. The placeholder {jams_total}. The same number as jams in /api/stats." }
+      },
+      "examples": [{ "median_min": null, "n_with_alert": 0, "n_jams": 0 }]
+    },
+    "JamsPerDay": {
+      "title": "one entry of jams_per_day in /api/stats",
+      "tier": "CORE",
+      "description": "Computed and printed by the batch pass, per day: all jams, and the owner jams with floor major. An owner jam is one create in Better Stack (part_of in contracts/detector.yaml). The floor is always major, in the batch pass and live. In /api/stats, jams_per_day_max is the highest owners of a fully recorded day. Day rule, decided at milestone M3, 13:45: jams_per_day_max of 12 or fewer switches autopost on; else autopost stays off for the day (12 is a design choice, UNMEASURED). The counts are an upper bound on jams: the batch pass reads no delays, so guard G1 always passes there.",
+      "type": "object",
+      "required": ["day", "all", "owners"],
+      "additionalProperties": false,
+      "properties": {
+        "day": { "type": "string", "format": "date", "description": "Prague local date.", "examples": ["{YYYY-MM-DD}"] },
+        "all": { "type": "integer", "minimum": 0, "description": "Every jam detected on that day: owners, attached and minor." },
+        "owners": { "type": "integer", "minimum": 0, "description": "Owner jams (creates) on that day with floor major." }
+      },
+      "examples": [{ "day": "{YYYY-MM-DD}", "all": 0, "owners": 0 }]
+    },
+    "IncidentsState": {
+      "title": "derived/incidents.json (Better Stack writer state)",
+      "tier": "CORE",
+      "description": "Keyed by jam_id. Written with a temp file and an atomic rename. The writer sets pending before the create call. Neither the batch pass nor redo (STRETCH, S0a) ever rewrites a jam that has an entry here. One Better Stack incident per stop area (part_of in contracts/detector.yaml): the entry belongs to the owner jam, and a jam with part_of set creates nothing. The STRETCH (S3) parts (comments, reopen, status reports) add no field to this CORE shape.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[^>@/:]+>[^>@/:]+@[0-9]{8}T[0-9]{6}Z$" },
+      "additionalProperties": { "$ref": "#/$defs/IncidentState" },
+      "examples": [
+        {
+          "{stop_a}>{stop_b}@{YYYYMMDDTHHMMSSZ}": {
+            "state": "dry_run",
+            "mode": "live",
+            "incident_id": null,
+            "created_at": null,
+            "resolved_at": null,
+            "responses": [],
+            "last_error": null
+          }
+        }
+      ]
+    },
+    "IncidentState": {
+      "tier": "CORE",
+      "type": "object",
+      "required": ["state", "mode", "incident_id", "created_at", "resolved_at", "responses", "last_error"],
+      "properties": {
+        "state": { "type": "string", "enum": ["pending", "open", "resolved", "failed", "dry_run", "suppressed"] },
+        "mode": { "type": "string", "enum": ["live", "replay"] },
+        "incident_id": { "type": ["string", "null"], "description": "As Better Stack returned it. Never made up." },
+        "created_at": { "type": ["string", "null"] },
+        "resolved_at": { "type": ["string", "null"] },
+        "responses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["at", "call", "http", "body"],
+            "properties": {
+              "at": { "type": "string" },
+              "call": { "type": "string", "enum": ["create", "resolve"] },
+              "http": { "type": "integer" },
+              "body": { "type": "object", "description": "The raw response body." }
+            }
+          }
+        },
+        "last_error": { "type": ["string", "null"], "description": "Raw error text." },
+        "reason": { "type": ["string", "null"], "examples": ["startup_grace"], "description": "The guard that refused the create while state is suppressed; null in every other state. A suppressed entry is re-tried every tick while the owner jam is open (contracts/betterstack.md section 7, step 3)." }
+      }
+    },
+    "ObsRow": {
+      "title": "derived/obs/start_date=YYYYMMDD/",
+      "tier": "STRETCH",
+      "description": "STRETCH (S7). One observed row per (trip_id, start_date, stop_sequence), partitioned by service date. A partition with a _final file changes only under redo; every partition has a _version file. Only the key columns are named anywhere (contracts/components.md, section 7.2).",
+      "x-key": ["trip_id", "start_date", "stop_sequence"],
+      "type": "object"
+    },
+    "SegmentsRow": {
+      "title": "derived/segments.parquet",
+      "tier": "STRETCH",
+      "description": "STRETCH (S7). Written only by the observed pass. In CORE the scheduled figures are built at API startup from the timetable alone and kept in memory.",
+      "x-columns": ["bucket", "from_stop", "to_stop", "route_id", "direction", "obs_n", "p50_s", "p90_s", "sched_s", "delay_p50_s"],
+      "type": "object"
+    },
+    "HeadwaysRow": {
+      "title": "derived/headways.parquet",
+      "tier": "STRETCH",
+      "description": "STRETCH (S7). Same note as SegmentsRow.",
+      "x-columns": ["bucket", "stop_id", "route_id", "direction", "obs_n", "p50_s", "sched_s"],
+      "type": "object"
+    },
+    "EvidenceRow": {
+      "title": "derived/evidence.parquet (evidence registry)",
+      "tier": "STRETCH",
+      "description": "STRETCH (S8). evidence_id = ev_ + 12 hex (first 12 of sha1 over the canonical JSON pointer). GET /api/evidence/{id} looks the id up and runs parameterised SQL only; no filter text from a request reaches the database. Columns come from a per-table allow-list.",
+      "x-columns": ["evidence_id", "table", "dt", "h", "filters"],
+      "type": "object",
+      "required": ["evidence_id", "table", "dt", "h", "filters"],
+      "properties": {
+        "evidence_id": { "type": "string", "pattern": "^ev_[0-9a-f]{12}$" },
+        "table": { "type": "string" },
+        "dt": { "type": "string" },
+        "h": { "type": ["string", "integer"] },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["column", "op", "value"],
+            "properties": {
+              "column": { "type": "string" },
+              "op": { "type": "string", "enum": ["=", "between"] },
+              "value": {}
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "name": "Fairy Lines",
+  "install": "bash .cursor/install.sh"
+}

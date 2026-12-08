@@ -1,0 +1,67 @@
+# Tier: CORE. STRETCH lines are commented out and marked "STRETCH".
+# Placeholders in braces are resolved by warm.sh on the day. Nothing here is real data.
+# warm.sh requests each path through the public URL and prints CF-Cache-Status per URL.
+# Run it after the final deploy (a deploy purges the edge cache) and after the one replay
+# post of the featured event; run it again shortly before the pitch.
+# Lines starting with # are comments. One path per line.
+#
+# Placeholders. {featured_jam_id} is in the one placeholder list (contracts/placeholders.md,
+# section 2). The others are path parameters and are local to this file.
+#   {featured_jam_id}      featured_jam_id from /api/stats: the first row of
+#                          derived/demo_candidates.json until the owner's
+#                          POST /admin/incident/{jam_id} names another jam, which then stays
+#                          featured. Read it after the one replay post. In the path '>' is
+#                          sent as %3E and '@' as %40.
+#   {event_day}            Prague local date of t_start of the featured event, YYYY-MM-DD
+#                          (the day that {event_date} names in words)
+#   {event_HHMM}           one line per 5-min chunk of the featured event's window
+#   {recorded_day}         one line per recorded day, YYYY-MM-DD (the day of {first_ts} to
+#                          today; the days[] of /api/history/index)
+#   {today}                today's Prague local date, YYYY-MM-DD
+#   {HHMM}                 one line per chunk: the last 12 chunks of today
+#   {event_HH}             the hours of the featured event's window (STRETCH lines only)
+#   {t_mark}               the current 5-min mark, YYYYMMDDTHHMM
+#   {preset_target}        target of each preset, read from GET /api/presets at warm time
+#                          (every preset is an edge key, e.g. U163Z2P>U237Z1P); in the path
+#                          '>' is sent as %3E
+#   {preset_minutes}       minutes of that preset, read from GET /api/presets at warm time
+#   {asset_path}           one line per hashed file under /assets/ in the built page
+#   {font_or_sprite_path}  one line per self-hosted font and sprite file
+
+# Pages and page assets
+/
+{asset_path}
+{font_or_sprite_path}
+# prague.pmtiles is warmed with the 6 HTTP Range requests the first map view makes,
+# not as one whole file.
+/prague.pmtiles
+
+# Live and counters. This file is the one warm list. The first screen reads all of these.
+/manifest.json
+/live/latest.json.gz
+/api/incidents/live
+/api/stats
+/api/topology
+/api/presets
+
+# The history index (CORE): the whole-recording track and the day picker of the rewinder.
+# Warm it after POST /admin/build has finished; before that it answers 404.
+/api/history/index
+
+# The featured event: its per-jam file, the chunks of its window (its day's jam list is
+# warmed below, with every recorded day)
+/api/incident/{featured_jam_id}
+/chunks/v1/{event_day}/{event_HHMM}.json.gz
+
+# The jam list of every recorded day
+/api/anomalies/{recorded_day}
+
+# The last 12 chunks of today
+/chunks/v1/{today}/{HHMM}.json.gz
+
+# Closure presets: the redirect, then the fixed mark it points to
+/api/closure/now/{preset_target}/{preset_minutes}
+/api/closure/{t_mark}/{preset_target}/{preset_minutes}
+
+# STRETCH (S1), only if built (hourly keyframes):
+# /chunks/v1/{event_day}/h{event_HH}.json.gz

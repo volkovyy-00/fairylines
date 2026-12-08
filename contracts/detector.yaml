@@ -1,0 +1,679 @@
+# tier: CORE (keys marked "tier: STRETCH" are built only if the 14:45 checkpoint is green)
+# Fairy Lines detector contract. Data and rules only, no code.
+# Source: contracts/components.md section 7.4, docs/SPEC.md section 4, decisions sheet v4 section 3
+# and the owner's review rounds of 3 Dec 2026.
+# Every threshold is read from this file. None is typed in code.
+# Tier rows are in docs/SPEC.md section 7. STRETCH detail is in docs/STRETCH.md.
+#
+# basis tags:
+#   MEASURED      = with no source of its own: the Q7 lake query of 3 Dec 2026 over ONE day
+#                   (Wed 2 Dec 2026), trams only (measured_basis).
+#                   Every other MEASURED value names its own source and date beside it
+#                   (the scheduled-holds check, the alerts table count, the STANDING figure, the hold stop).
+#   UNMEASURED    = design guess. Nobody has checked it on recorded data.
+#   VERIFIED from source = read from the recorder's source code, with the date beside it.
+#   design choice = a value chosen by the owner. It is not a measurement.
+# False-alarm counts are UNMEASURED for every threshold in this file.
+
+tier: CORE
+detector_version: 1
+
+measured_basis:
+  source: "Q7-RESULT.md, lake query run 3 Dec 2026 on dt=2026-12-02, trams only, one day"
+  basis: MEASURED
+  tram_fixes: 404357
+  tram_vehicles: 501
+  moving_fix_gap_s: {median: 52, p90: 83, p99: 243}
+  moving_gap_over_90_s_pct: 8.1
+  moving_gap_over_300_s_pct: 0.7
+  standing_fix_every_s: 75          # about, from the longest standing runs of that day
+  standing_gap_s: {median: 29, p90: 255, p99: 462}
+  longest_standing_silence_s: 495
+  fix_age_when_seen_s: {median: 6, p90: 11}
+  note: "Other days, buses and false-alarm counts are not measured."
+
+definitions:
+  fresh_fix: "A row whose vehicle_ts is newer than the last one for that vehicle. A repeat counts for nothing."
+  clock_rule: "Only a fresh fix moves a clock. Still time = vehicle_ts of the newest fresh fix minus vehicle_ts of the anchor fix. A rule fires on the snapshot that delivers the fix. The event ts is that snapshot_ts, never a time seen in hindsight."
+  anchor: "The first fresh fix of a standing run. Later fresh fixes stay in the run while they are within e1.radius_m of the anchor."
+  current_stop_sequence: "The last stop passed (SOURCED, Golemio). It can be null."
+  in_service: "trip_id is set, and current_stop_sequence >= 2 (or null with a trip_id), and the tram is not at or after the last stop of its trip."
+  edge_key: "Directed platform pair from the timetable, stop_id>stop_id. Stop names are for display only."
+  speed: "Never used. It is empty for trams."
+
+vehicle_id_prefixes:
+  tram:       {prefix: "service-0-",  checked: full detector}
+  bus:        {prefix: "service-3-",  checked: bus flag only}
+  trolleybus: {prefix: "service-11-", checked: bus flag only}
+  metro:      {prefix: "metro-",      checked: display only}
+  train:      {prefix: "train-",      checked: display only}
+
+signals:
+  E1:
+    # The deck's example jam keeps BS Started at least 4 min after the stall start (E1 needs 240 s of stillness and 3 fresh fixes).
+    name: Stalled
+    rule: "All fresh fixes within radius_m for min_still_s or more, with at least min_fresh_fixes fresh fixes."
+    radius_m:        {value: 30,  unit: m,     basis: UNMEASURED}
+    min_still_s:     {value: 240, unit: s,     basis: MEASURED, note: "Tuned to one fix per about 75 s for a standing tram. The value itself is a choice."}
+    min_fresh_fixes: {value: 3,   unit: fixes, basis: MEASURED, note: "3 fixes inside 150 s cannot happen for a standing tram, so the window is 240 s."}
+    at_stop:
+      rule: "Within platform_radius_m of a platform the clock starts at the scheduled departure time (or at the first fix there, if that is later). The threshold is min_still_s after that start."
+      platform_radius_m: {value: 60, unit: m, basis: UNMEASURED}
+  E2:
+    name: Queue behind
+    rule: "Another in-service tram is standing, within behind_max_m behind the head along the same directed edges, with the head's edge still ahead of it. n_queued = the number of such trams."
+    radius_m:        {value: 30,  unit: m,     basis: UNMEASURED}
+    min_still_s:     {value: 120, unit: s,     basis: UNMEASURED}
+    min_fresh_fixes: {value: 2,   unit: fixes, basis: UNMEASURED}
+    behind_max_m:    {value: 800, unit: m,     basis: UNMEASURED}
+
+guards:
+  G1:
+    name: Delay guard
+    rule: "When a delay is available it must be above 0 and have risen by min_rise_s or more since the stall began. It is a guard, never second evidence. With no delay available the guard passes. The batch pass reads no delays, so there it always passes."
+    min_delay_s: {value: 0,  unit: s, basis: UNMEASURED, note: "delay must be greater than this"}
+    min_rise_s:  {value: 60, unit: s, basis: UNMEASURED}
+  G2:
+    name: Scheduled hold
+    rule: "A stop and hour listed in scheduled_holds never starts a stall clock. Hours are Prague local time. An entry matches every platform that carries the stop name."
+  G3:
+    name: Skips
+    rule: "No clock runs in any of these cases."
+    skip:
+      - first stop of the trip
+      - last stop of the trip
+      - depot leg
+      - no trip id
+      - trip not started
+      - recorder gap or feed gap
+
+scheduled_holds:
+  - stop_name: "Lazarská"
+    hours_local: {from: "00:00", to: "05:00"}
+    reason: "night-tram interchange waits of 5-8 min, MEASURED in the lake query of 3 Dec 2026"
+    hours_basis: "UNMEASURED: the 00:00-05:00 window is a design choice; confirm against the lake"
+    name_note: "This stop name is a rule parameter, not an event fact."
+scheduled_holds_rule:
+  rule: "A jam_key that fires on 3 or more days inside the same 60-minute band of the day is a scheduled wait, not a jam. It is added to scheduled_holds as a key-level entry: {jam_key, hours_local}, with the hours of that band. A key-level entry matches that directed platform pair only."
+  check:
+    basis: MEASURED
+    source: "3 Dec 2026, throwaway script outside the repo, all recorded hours (4 days, 2 of them partial, all weekdays), trams only"
+    rules_run: [E1 with the at-stop clock from the archived daily timetable, E2, G1 from stop_updates delays, G2, G3, NO_SIGNAL, CLEARING, CLEARED, cooldown, mass-event guard, gap reset, lone_flag, part_of]
+    result: "No jam_key fired on 3 or more days in the same band, and no lone-flag key repeated on 2 days. So nothing is added."
+    note: "Four weekdays are a thin base. Run the same check on the batch pass output on the day; a weekend may differ."
+
+states:
+  scope: "One record per jam_key, the directed platform pair of the head tram."
+  WATCH:
+    tier: STRETCH
+    stretch_row: S0d
+    core_note: "In CORE watch[] is always empty and no watch event is emitted."
+    rule: "E1 at watch_fraction of its threshold. Map only. It never reaches the Better Stack writer."
+    watch_fraction: {value: 0.6, unit: fraction of e1.min_still_s, basis: UNMEASURED}
+    watch_s:        {value: 144, unit: s, basis: UNMEASURED}
+  INCIDENT:
+    rule: "E1 and E2: the head tram is stalled and at least 1 tram is queued behind it. Nothing else opens a jam."
+    lone_tram: "A lone tram never opens a jam, however long it stands. It gets a flag (lone_flag below)."
+    n_queued_at_incident: "At INCIDENT n_queued is 1 or more. Later it can drop to 0 while the jam is open; the jam then closes by the CLEARED rule."
+    queue_member_rule: "Contract choice, from research note 2: a tram that is counted in the queue of an open jam starts no jam of its own and gets no lone flag (and, with S0d, no watch)."
+  GROWING:
+    rule: "INCIDENT and n_queued rose since the last tick."
+  CLEARING:
+    rule: "The head tram has fresh_fixes fresh fixes more than moved_m from the stall point."
+    fresh_fixes: {value: 2,   unit: fixes, basis: MEASURED, note: "At the measured fix interval this takes 1 to 3 minutes."}
+    moved_m:     {value: 100, unit: m,     basis: UNMEASURED}
+  CLEARED:
+    rule: "n_queued = 0 for empty_for_s, or after_clearing_s after CLEARING, whichever comes first."
+    empty_for_s:      {value: 180, unit: s, basis: UNMEASURED}
+    after_clearing_s: {value: 600, unit: s, basis: UNMEASURED}
+  NO_SIGNAL:
+    scope: per vehicle
+    rule: "No fresh fix for after_s. The vehicle's clocks pause. It is not evidence either way. A tram that vanished between stops is not a stall signal."
+    after_s: {value: 300, unit: s, basis: MEASURED, note: "8.1 % of moving gaps are over 90 s and 0.7 % are over 300 s, so 90 s is too short."}
+    resume_rule: "Contract choice, not in the spec: a silence longer than after_s adds no still time. The clock goes on from the value it had before the silence."
+    pause_scope: "Pausing is for one vehicle's NO_SIGNAL only. A recorder gap or a feed gap resets every clock (feed_health.gap_rule)."
+  vehicle_states_note: "The vehicle states are MOVING, STANDING, STALLED and NO_SIGNAL (docs/SPEC.md section 4). The detector sets none of them as a field. STANDING is a drawing rule on the client (standing_drawing_rule below). STALLED is a tram in members[] of an open jam."
+  standing_drawing_rule:
+    tier: CORE
+    scope: "Drawing only, on the client, on the live map only. Replay does not draw STANDING (owner's rule of 3 Dec 2026: the chunk with one row per fresh fix was MEASURED over 150 KB gz). The detector does not use it."
+    rule: "Judged between two consecutive fresh fixes of one vehicle only. Gap of max_gap_s or less: moved under moved_under_m = STANDING, moved_under_m or more = MOVING. Gap longer than max_gap_s: keep the previous state."
+    max_gap_s:     {value: 150, unit: s, basis: design choice}
+    moved_under_m: {value: 15,  unit: m, basis: design choice}
+    removes_false_standing_pct: {value: 3, unit: "% (roughly)", basis: MEASURED, note: "2 Dec 2026, one day, trams. The share of false STANDING that this rule removes."}
+    how_the_client_knows: "Live: the live file's fields include fix_ts (the vehicle's vehicle_ts, epoch seconds); a fix is fresh when fix_ts is newer than the last one seen for that vehicle, and the gap is the difference of the two fix_ts. Replay: STANDING is not drawn. A chunk holds changed positions only (contracts/chunks.md, Measured size)."
+
+cooldown:
+  rule: "A new stall on the same jam_key within reopen_within_s of CLEARED reopens the same jam. The jam_id does not change."
+  reopen_within_s: {value: 600, unit: s, basis: UNMEASURED}
+
+mass_event_guard:
+  rule: "More than max_edges_per_tick edges entering INCIDENT in one tick, or feed health failing, opens nothing."
+  max_edges_per_tick: {value: 5, unit: edges, basis: UNMEASURED}
+  scope: "Counted per tick: the number of edges that newly satisfy E1 and E2 on this snapshot. Above the limit none of them opens, and the stall clock of each of them is reset to this snapshot, so each must be still for the full stall time again. This is the only mass-event check; the writer does not run a second one. Example: 6 edges newly satisfy E1 and E2 on snapshot_ts 1796820300 (limit 5): none opens, and all 6 stall clocks restart at 1796820300."
+
+feed_health:
+  tier: CORE
+  rule: "Healthy = every check below holds. While unhealthy nothing opens and nothing resolves."
+  resolve_while_unhealthy: "While feed_ok is false the CLEARING and CLEARED transitions and the part_of resolve are not evaluated and their clocks are frozen. On the first healthy snapshot they are evaluated as normal: the resolve goes out on the first healthy poll whose snapshot_ts is at or after the CLEARED ts + part_of_window_s. Example: CLEARED at 13:40:00, part_of_window_s 600, feed unhealthy 13:48 to 13:52: the resolve goes out on the first healthy poll, at 13:52."
+  last_poll_http_ok:   {value: true, basis: UNMEASURED}
+  max_feed_age_s:      {value: 60,   unit: s,     basis: UNMEASURED}
+  min_trams:           {value: 50,   unit: trams, basis: UNMEASURED}
+  min_tram_fresh_pct:  {value: 30,   unit: "% of trams with a fresh fix", basis: UNMEASURED}
+  fresh_window_s:      {value: 120,  unit: s,     basis: UNMEASURED}
+  gap_rule: "A recorder gap (manifest gaps[]) or a feed gap RESETS the clocks: every anchor is dropped and still time starts again from zero at the first fresh fix after the gap. Stillness is never bridged across a gap. Open jams stay as they are until data returns."
+  batch_rule: "In the batch pass feed_health() is not called: feed_ok is true for every recorded snapshot, and the only feed gaps are manifest gaps[] (gap_before). Reason: the lake is deduplicated on (vehicle_id, vehicle_ts), so a recorded snapshot holds only the trams with a new fix and would fail min_trams. Example: a 03:10 snapshot with 12 tram rows is healthy in the batch pass."
+  live_gap_rule: "Live, a feed gap is 2 or more consecutive polls with feed_ok false, or more than max_feed_age_s between the snapshot_ts of two healthy polls. The first healthy poll after it is stepped with gap_before true (stall clocks reset, gap_rule); CLEARING and CLEARED clocks stay frozen while unhealthy (resolve_while_unhealthy). A failed poll is passed as on_poll([], fetch_ts, False, last_feed_header_ts, delays) (contracts/module-interfaces.md). Example: the polls of 13:40:00 and 13:40:10 fail and 13:40:20 is healthy: 13:40:20 is stepped with gap_before true."
+  heartbeat:
+    tier: STRETCH
+    stretch_row: S4
+    rule: "One ping to BETTERSTACK_HEARTBEAT_URL per ping_every_s while healthy."
+    ping_every_s: {value: 60, unit: s, basis: UNMEASURED}
+
+position_matching:
+  tier: CORE
+  rule: "A tram fix is matched by sim.matching.EdgeMatcher.match(row). The row must have a trip_id that is in the day's GTFS (StopTimes.in_gtfs) and a first departure already passed. The edge is the directed pair (the trip's stop at current_stop_sequence, the trip's next stop) found in the segment graph; if current_stop_sequence is null the edge is the nearest edge of that trip's own stop pairs within 50 m. pos_m is the orthogonal projection of (lat, lon) onto the edge's geom polyline, measured in metres from its first point and clamped to 0..length_m. A fix more than 50 m from the polyline is unmatched. A tram at the last stop of its trip is out of service. An unmatched fix starts no clock and counts for no rule."
+  behind: "A tram is behind the head along the same directed edges when it is on the head's edge with a smaller pos_m, or on an edge from which following `next` reaches the head's edge; the distance is the sum of the remaining length of its edge, the lengths of the edges in between, and the head's pos_m. Example: head at pos_m 120 on edge B; a tram at pos_m 300 on edge A (length_m 412.5) whose next[] holds B: behind by 112.5 + 120 = 232.5 m, inside behind_max_m 800."
+  example: {row: {trip_id: "22_1043_261201", current_stop_sequence: 14, lat: 50.07571, lon: 14.41887}, result: ["U163Z2P>U237Z1P", 412.5]}
+
+bus_flag:
+  tier: CORE
+  applies_to: [bus, trolleybus]
+  rule: "STALLED = in service and within radius_m for min_still_s or more. In CORE it is listed in bus_stalled[] of /api/incidents/live. It is not drawn: the map draws trams only (owner, 5 Dec 2026). It is a flag on a bus, not a vehicle state. No bus rule ever opens a jam or writes to Better Stack."
+  radius_m:    {value: 50,   unit: m, basis: UNMEASURED}
+  min_still_s: {value: 7200, unit: s, basis: UNMEASURED, note: "2 h"}
+
+lone_flag:
+  tier: CORE
+  core_rows: [4, 5]
+  applies_to: [tram]
+  rule: "A tram in service that is not the head or a member of an open jam, and whose stall clock reaches min_still_s. The clock is the E1 stall clock, unchanged: fresh fixes within e1.radius_m, at least e1.min_fresh_fixes fresh fixes, at a stop counted from the scheduled departure (e1.at_stop), guard G1, the G2 holds, the G3 skips and the NO_SIGNAL pause."
+  min_still_s: {value: 600, unit: s, basis: design choice, note: "10 min"}
+  output: "Listed in tram_flags[] of /api/incidents/live, next to bus_stalled[]. Drawn on the map as one small marker (dark core, ice ring)."
+  item_shape: '{"vehicle_id": "{vehicle_id}", "line": "{line}", "lat": {lat}, "lon": {lon}, "since_ts": "{ts}", "still_s": {n}, "jam_key": "{stop_a}>{stop_b}"}'
+  item_fields:
+    since_ts: "The start of the stall clock: the anchor fix, or at a stop the scheduled departure if that is later."
+    still_s: "Still time on that clock, in seconds, at the newest fresh fix."
+    jam_key: "Contract choice: the directed platform pair the tram stands on, in the jam_key format. It names no jam."
+  not_a_jam: "It is not a jam: no jam record, no jam_id, no event, no Better Stack call, no door, no mark on the history track. It is not counted in {jams_total} or in any jam counter."
+  live_only: "Live only in CORE. The batch pass stores no flags and the replay draws none."
+  ends: "The flag ends when the tram's standing run ends, or when the tram becomes the head or a member of a jam. A queue that forms behind a flagged tram is a normal E1 and E2 jam; its t_start is the head's stall start."
+
+bus_extras:
+  tier: STRETCH
+  stretch_row: S5
+  NO_SIGNAL: {after_s: 300, unit: s, basis: UNMEASURED}
+  also: [data-quality counters]
+  note: "Nothing else is in S5. The 2 h rule is the CORE bus_flag; a flagged bus is listed, not drawn."
+
+jam_key:
+  format: "{from_stop_id}>{to_stop_id}"
+  note: "Directed platform pair of the head tram. In a URL path the > is sent as %3E."
+  url_encoding: "One rule for edge keys and jam_id: in a URL path, and in the jam parameter of a page URL, > is sent as %3E and @ as %40. On disk the file name is the raw jam_id."
+
+jam_id:
+  format: "{jam_key}@{YYYYMMDDTHHMMSSZ}"
+  time: "The first INCIDENT time, in UTC. It is the snapshot_ts that satisfied the rule."
+  note: "Deterministic. The same value live and in the batch pass."
+
+implementation:
+  rule: "One pure function, step(state, snapshot_rows) -> (state, events), used by the live poller and by the batch pass. The batch pass feeds snapshots in snapshot_ts order per day and treats manifest.json gaps[] as feed gaps."
+  also_sets: "The same function sets part_of and the owner mark of every jam (part_of below), so both are the same live and in the batch pass. It reads the floor BETTERSTACK_MIN_SEVERITY as a setting; the floor is major, live and in the batch pass, always. The part_of window is counted on the detector's own event ts, never on a Better Stack state. It also keeps the lone flags in its state; they produce no event."
+  event_types: [watch, incident, growing, clearing, cleared]
+  event_types_core: [incident, growing, clearing, cleared]
+  event_types_note: "The watch event is STRETCH (S0d). In CORE it is never emitted."
+
+state_persistence:
+  tier: CORE
+  rule: "The live detector writes the whole `state` object of step() to DATA_DIR/derived/detector_state.json, JSON, atomically (write a temp file, then rename), once per snapshot tick in which state changed. On boot it loads that file. The time between the file's `snapshot_ts` and the first new snapshot is treated as a feed gap: every stall clock is reset (no rule fires on a time that spans the hole), and every open jam keeps its jam_id, t_start, t_detect, transitions, part_of and members. If the file is missing or unreadable the detector starts empty, logs it, and closes every per-jam file with t_clear null by a CLEARED transition at the first snapshot; it never opens a jam under a new id for a stall that an existing per-jam file already covers (same jam_key and a t_clear null)."
+  file: "DATA_DIR/derived/detector_state.json"
+  example: {detector_version: 1, snapshot_ts: 1796820300, jams: {"U163Z2P>U237Z1P@20261209T124500Z": {jam_key: "U163Z2P>U237Z1P", level: "major", part_of: null, owner: true, t_clear: null, cleared_ts: null}}, clocks: {}}
+  cleared_retention: "A CLEARED jam stays in jams until 900 s after its cleared_ts (the 15 min that /api/incidents/live keeps it; longer than reopen_within_s and part_of_window_s, so the reopen and the resolve still see it), then it is dropped from jams. Example: CLEARED at 1796820300, dropped on the first tick at or after 1796821200."
+  orphan_sweep: "At boot, after loading the state, an incident is an orphan when its owner jam_id is in neither `jams` of the state file nor a per-jam file with t_clear null. Only then is it resolved. Example: an open incident whose Jam metadata names U163Z2P>U237Z1P@20261209T124500Z, absent from jams of the state file and with no per-jam file with t_clear null, is resolved at boot."
+
+featured_rule:
+  tier: CORE
+  rule: "The featured jam is the top owner jam of the whole recording in the order of contracts/severity.md (level, then score, then earliest t_start): the first row of derived/demo_candidates.json. So it is also the door of its day. It stays featured until the owner names another with POST /admin/incident/{jam_id}. Runner-ups are simply the next rows."
+  candidates: "Owner jams only (part_of below): part_of is null and the level is at or above the floor. So {demo_event} always owns its incident, and the replay post creates exactly that incident. Every advent door has the same candidates."
+  order: "The one order of contracts/severity.md: highest level, then highest score, then earliest t_start. Every advent door uses the same order."
+  no_typed_facts: "No stop name, date, time, tram count, line list or duration of the featured jam is typed anywhere. Placeholders only, filled at run time from the batch pass."
+
+part_of:
+  tier: CORE
+  core_row: 9
+  what: "One Better Stack incident per stop area. A jam record carries part_of: the jam_id of another jam, or null. Once set it never changes."
+  stop_names: "The stop names of a jam are from_name and to_name of its jam_key."
+  part_of_window_s: {value: 600, unit: s, basis: design choice, note: "10 min after the owner's CLEARED event. UNMEASURED: nobody has checked it on recorded data."}
+  window: "An owner's incident is OPEN from the owner's fire until part_of_window_s after the owner's CLEARED event (its latest one, owner_restart below). Both times are the detector's event ts (the snapshot_ts that satisfied the rule), never a Better Stack state. So step gives the same part_of live and in the batch pass."
+  rule: "On every tick, for each open jam with part_of null that does not own an incident: (1) if it shares a stop name with an owner whose incident is open (the owner is not yet CLEARED, or was CLEARED part_of_window_s ago or less), part_of = that owner's jam_id and nothing is sent. This applies at every level, also minor. (2) Else, if its level is at or above the floor (BETTERSTACK_MIN_SEVERITY, always major), it becomes an owner: a new incident. The Better Stack writer creates one incident for an owner."
+  owner_restart: "If a stall fires again on the owner's jam_key within part_of_window_s of its CLEARED ts, the jam reopens (the cooldown rule) and stays the owner of the SAME incident. No new create. The pending resolve is dropped. The window starts again at the next CLEARED. Jams attached before stay attached. No Better Stack call is needed: the incident is still open. This is CORE. The STRETCH S3 reopen is another thing: it reopens an incident that was already resolved."
+  tie_rule: "Several candidates in one tick are handled in this order: highest level, then highest score, then jam_key ascending. The first becomes the owner. The others get part_of."
+  no_chaining: "Only the owner's two stop names count, not the names of the jams attached to it."
+  resolve: "The incident is resolved part_of_window_s after the owner is CLEARED: on the first poll whose snapshot_ts is at or after the CLEARED ts + part_of_window_s. If the owner restarted before that (owner_restart), the count starts again at its next CLEARED. This holds even if an attached jam is still open, and also when nothing is attached."
+  attached_jam: "A jam with part_of set never creates, comments on or resolves anything in Better Stack. If it is still open when the owner's incident is resolved, it keeps its part_of and its card line 'part of #{incident_id}', and it never creates an incident of its own, also later."
+  after_window: "After the window has run out the incident is resolved. A jam that fires on the same stop name then finds no open incident. A later stall on the owner's own jam_key is a new jam too. At or above the floor it becomes a new owner with a new create. It never attaches to a jam that is itself attached (no_chaining)."
+  floor: "The floor is major, live and in the batch pass, always. No rule changes it on the day."
+  level: "The level is the one of contracts/severity.md: by queue and lines, never by score."
+  counted: "{jams_total} counts all jams: owners, attached and minor."
+
+area:
+  tier: CORE
+  core_row: 14
+  scope: "Display only. Derived from part_of. Set for every owner jam. Null for every other jam."
+  shape: '{"name": "{stop name}", "jam_ids": [...], "trams_n": {n}, "lines": [...]}'
+  where: "The area field of the per-jam file."
+  rule: "The area of an owner jam = the owner plus the jams attached to it (their part_of is the owner's jam_id). jam_ids = those ids. The part_of window does not change this."
+  name_rule: "area.name = the owner's stop name (from_name or to_name) that appears in more of the attached jams. Tie, or no jam attached: from_name."
+  trams_n_rule: "trams_n = distinct vehicles in members of those jams. For a stored jam, members = the union of observed[].vehicles over the jam's life (LiveJam.members is the same set at one tick). Example: observed vehicles [a, b] then [a, c] give members {a, b, c} and trams_n 3."
+  lines_rule: "lines = the union of the lines of those jams."
+  use: "A headline only: '{area_trams} trams stuck near {area_name}'. Nothing is detected, ranked, posted or forecast from it."
+  placeholders: ["{area_name}", "{area_trams}", "{area_lines}"]
+  featured: "The featured jam is an owner jam (featured_rule), so its area is never null. It is the top OWNER jam in the severity order, so it is not always the jam with the most trams: a jam attached to it can be larger."
+
+lead:
+  tier: CORE
+  scope: "Computed by the batch pass, per jam. Stored in official of the per-jam file. Never used by the detector."
+  matching_rule: "An alert is matched to a jam inside the window from window_before_s before the stall to window_after_s after it clears, in one of two ways. Stop match: the alert's text (alerts.header) holds a stop name of the jam (from_name or to_name), compared without case and without diacritics, or alerts.stop_ids holds a stop of the jam. The feed's alerts carried no stop ids (0 of 645 stored rows, MEASURED 3 Dec 2026). Line match: the alert names a line of the jam (alerts.route_ids) and no stop of it. The alert taken is the stop-matched alert with the earliest feed timestamp of its first version; if there is none, the line-matched alert with the earliest one. That timestamp is the first alerts.snapshot_ts that holds the alert: the open feed's own timestamp of the first version with the alert, the feed's header time (alerts_table_note). An alert is a candidate when any stored version of it lies inside the window; first_seen is its earliest stored version, also when that is before the window (lead_s is then negative: outcome B). Example: stall at 13:45 (window from 13:30), a stop-matched alert first stored at 13:20 with a later version at 13:35: it is a candidate, first_seen is 13:20, lead_s is negative, outcome B."
+  match: "official.match = 'stop', 'line' or null (no alert matched: outcomes C and D). A lead is counted only on a stop match. Reason, one copy in contracts/placeholders.md section 6: a general notice that lists many lines can match any jam on those lines, so a line match earns no lead."
+  window_before_s: {value: 900,  unit: s, basis: design choice, note: "15 min before the stall (t_start)"}
+  window_after_s:  {value: 3600, unit: s, basis: design choice, note: "60 min after the jam clears (t_clear)"}
+  poll_interval_s: {value: 60,   unit: s, basis: design choice, note: "Taking 60 s off the lead is a margin, and a choice. The recorder polls the alerts feed every 60 s (VERIFIED from source, 3 Dec 2026, alerts_table_note)."}
+  lead_s: "official.lead_s = the open feed's own timestamp of the first version with the alert (matching_rule) - t_detect - poll_interval_s. Signed seconds. Negative means the open feed was first. Set only on a stop match (outcome A or B). Null for outcomes R, C and D."
+  lead_min: "official.lead_min = lead_s / 60 as signed whole minutes. It can be negative. Null when lead_s is null."
+  lead_min_rounding: "official.lead_min is lead_s / 60 in whole minutes, rounded toward zero: 119 s gives 1 and -119 s gives -1."
+  outcomes:
+    A: "Stop match and lead_min is 1 or more. On screen: 'OPEN FEED: {lead_min} MIN LATER'."
+    B: "Stop match and lead_min is under 1 (zero or negative). No lead: we confirm. On screen: 'OPEN FEED HAD IT · WE CONFIRM'."
+    R: "Line match only. On screen: 'OPEN FEED: RELATED ALERT'. No minutes are shown. lead_s and lead_min are null; alert_id, first_seen and alert_start are set (the alert is real, only its link to this jam is weak)."
+    C: "No alert matched in the window. On screen: 'OPEN FEED: NO ALERT AT ALL'."
+    D: "Not measurable: a recorder gap or the start of recording falls inside the window. A gap counts when any manifest gap overlaps [t_start - window_before_s, t_clear + window_after_s]; a jam still open at the end of its day is closed at the day's last snapshot for the batch pass. Example: t_start 13:30, t_clear 13:50, a gap 14:20 to 14:25 overlaps [13:15, 14:50], so D. On screen: 'OPEN FEED: NOT MEASURABLE'."
+  outcome_order: "Contract choice, not in the decisions: check D first, then C, then the stop match (A, then B), then R."
+  alert_start: "official.alert_start, stored by the batch pass per jam: the alert's own start time (alerts.start of that first version), in epoch seconds (the values read as sensible Prague times, MEASURED 3 Dec 2026). Null when the alert has none. Null for outcomes C and D. Set for outcome R when the alert has one."
+  on_screen: "The app, for every jam whose official is not null (every replay jam; a live jam has official null, contracts/schemas/incident.json JamFile.official), unchanged: the {lead_outcome} line of the incident card is stored data, one of the five strings of official.outcome (contracts/schemas/incident.json). A needs a stop match and lead_min of 1 or more. R shows no minutes. The median-lead counter is shown only when {lead_n} is 1 or more, always with its base."
+  go_info_line: "The app only: one info line under the {lead_outcome} line, shown when an alert was matched (outcome A, B or R): 'FEED {alert_seen} · ALERT START {alert_start}'. {alert_seen} = official.first_seen, the open feed's own timestamp of the first version with the alert, shown HH:MM:SS Prague time. {alert_start} = official.alert_start, shown HH:MM Prague time. When alert_start is null the line shows only the FEED part."
+  pitch_and_deck: "Neither the pitch deck nor any pitch screen shows or speaks a lead, an open-feed claim, or a median. Reason: an alert's own start time can lie before our fire time, so a 'we were first' claim is not safe on stage (contracts/placeholders.md section 6)."
+  counters:
+    where: '/api/stats: "lead": {"median_min": {n}|null, "n_with_alert": {n}, "n_jams": {n}}, next to jams'
+    jams_total:      {field: n_jams,       placeholder: "{jams_total}",      rule: "Jams detected in the recording since {first_ts}. All jams count: owners, attached and minor. A lone flag is not a jam."}
+    lead_n:          {field: n_with_alert, placeholder: "{lead_n}",          rule: "Jams with outcome A or B only: an official alert was matched on a stop and the window was measurable. Outcome R (a line match only) is excluded from this count."}
+    median_lead_min: {field: median_min,   placeholder: "{median_lead_min}", rule: "Median of lead_min over those lead_n jams. Outcome R is excluded from the median. It can be negative. Null when lead_n is 0."}
+  alerts_table_note:
+    basis: MEASURED
+    source: "lake query of 3 Dec 2026 on dt=2026-12-02, one day"
+    distinct_snapshot_ts: 109
+    rows: 182
+    alerts: 48
+    recorder_facts:
+      basis: VERIFIED from source
+      source: "the recorder source, read on 3 Dec 2026"
+      poll: "It polls the alerts feed every 60 s."
+      store: "It stores a raw file whenever the body differs from the last one stored. An identical body is skipped."
+      lake: "The lake keeps one row per distinct alert version per hour."
+      snapshot_ts: "alerts.snapshot_ts is the feed's own header time, not the fetch time."
+    meaning: "So the time we use = the open feed's own timestamp of the first version with the alert: the header time of the first alerts feed version that holds it."
+    still_open: "A poll that failed leaves no file. So a version that lived only during failed polls is missing."
+  wording: "Always 'open feed'. The time is the open feed's own timestamp of the first version with the alert (alerts.snapshot_ts, the feed's header time; VERIFIED from the recorder source 3 Dec 2026). It says nothing about what the operator knew."
+
+open_points:
+  - "Decided: a recorder gap or a feed gap resets the clocks (gap_rule; contracts/components.md section 7.4 acceptance: a gap vector resets the clocks). Clocks pause only for one vehicle's NO_SIGNAL."
+  - "The sheet does not say how a clock resumes after NO_SIGNAL. See resume_rule. The silence vector below passes under both readings."
+  - "The sheet does not say when a queued tram leaves the queue. Vector V08 gives a time window that holds for the first or the second fresh fix beyond 30 m."
+  - "The sheet does not say what happens when a queued tram passes its own E1 threshold. This file chooses queue_member_rule: it stays a queue member and opens nothing."
+  - "The sheet gives jam_key as a field of a tram_flags[] item and does not define it. This file chooses the directed platform pair the tram stands on (lone_flag.item_fields)."
+  - "The sheet gives no basis tag for lone_flag.min_still_s. This file tags it design choice."
+  - "The sheet does not say which event a reopen emits. Vector V09 expects an incident event that carries the old jam_id."
+  - "To confirm: the part_of window resolves EVERY incident part_of_window_s after its owner is CLEARED, also with nothing attached. So an incident is open exactly as long as jams can attach to it."
+  - "The attach test runs on every tick (openapi.yaml and incident.json now say so too; the old wording 'at a jam's fire' is retired). This file keeps the every-tick check, so a jam can also attach after its fire (V14 attaches at t=400). V15 holds under both readings."
+
+# ---------------------------------------------------------------------------
+# TEST VECTORS. ALL SYNTHETIC. Hand-made. No real stop, tram, line or time.
+# ---------------------------------------------------------------------------
+test_vectors:
+  synthetic: true
+  conventions:
+    - "Every stop id, vehicle id and line below is invented. Nothing here describes a real event."
+    - "t = seconds from t0. Snapshots arrive every 10 s. Every fix time is a multiple of 10, so vehicle_ts = snapshot_ts = t."
+    - "Only the listed fixes are fresh. In every other snapshot the vehicle is repeated or absent."
+    - "pos_m = metres along the named edge, from its first platform. No coordinates are implied."
+    - "All vehicles are trams (prefix service-0-) unless a vector says otherwise. All are in service, mid-trip."
+    - "No delay is available unless a vector says so, so guard G1 passes."
+    - "Feed health is good unless a vector says otherwise. t0 is 12:00 Prague local time unless a vector says otherwise."
+    - "A vector ends at its last listed fix or its last expected event, whichever is later. Nothing after that is tested."
+    - "Each vector lists every expected jam event (watch, incident, growing, clearing, cleared). A jam event that is not listed must not happen."
+    - "A lone_flag row or a bus_flag row is a flag, not a jam event. A flag that is not listed must not happen."
+    - "severity_at_incident and level_after give the level by queue and lines (contracts/severity.md). The score is listed for ranking only."
+    - "An ownership row gives the state of one jam after the tick at t: owner true means the jam owns an incident from that tick on, and part_of is the value of its part_of field. The floor is major unless a vector says otherwise."
+    - "A writer row (V15, V16) gives one call the Better Stack writer sends, with every guard passing and dry run off. A call that is not listed must not happen. A time written C+n is n seconds after the vector's own C, and C2+n is n seconds after its C2."
+    - "Tiers: a vector or an expect row with no tier is CORE. One tagged tier: STRETCH is expected only when its stretch_row is built. In CORE a tagged row must NOT happen: no watch event (S0d)."
+    - "Every watch row below is STRETCH (S0d). In CORE each vector is checked on its untagged rows only."
+    - "NO_SIGNAL is tested in V07 only. Elsewhere it is not listed and not tested."
+  common_setup:
+    edges:
+      "SYN_Z>SYN_A": {length_m: 600, next: ["SYN_A>SYN_B"]}
+      "SYN_A>SYN_B": {length_m: 600, next: ["SYN_B>SYN_C"]}
+      "SYN_B>SYN_C": {length_m: 600, next: []}
+    stop_names: {SYN_Z: SYN_Z_NAME, SYN_A: SYN_A_NAME, SYN_B: SYN_B_NAME, SYN_C: SYN_C_NAME}
+    lines: [SYN1, SYN2]
+
+  vectors:
+    - id: V01
+      name: Lone tram between stops
+      synthetic: true
+      fixes:
+        - {t: 0,   veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 80,  veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 150, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 240, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 330, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 420, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 510, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 600, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+      expect:
+        - {t: 150, event: watch, tier: STRETCH, stretch_row: S0d, jam_key: "SYN_A>SYN_B", why: "150 s still, at or over 144 s"}
+        - {t: 600, lone_flag: set, veh: H, since_t: 0, still_s: 600, jam_key: "SYN_A>SYN_B", why: "lone tram, 600 s still between stops; listed in tram_flags[] and drawn as one small map marker"}
+      must_not:
+        - "No incident at any time. E1 holds from t=240 (240 s, 4 fixes) but there is no E2. A lone tram never opens a jam."
+        - "No flag before t=600. In particular none at t=510."
+        - "No jam record, no jam event, nothing for the Better Stack writer."
+        - "CORE: no watch event at all."
+
+    - id: V02
+      name: Tram at a stop before its scheduled departure
+      synthetic: true
+      setup: {platform: SYN_A at pos_m 0 of SYN_A>SYN_B, scheduled_departure_t: 300}
+      fixes:
+        - {t: 0,   veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 80,  veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 150, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 240, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 330, veh: H, edge: "SYN_A>SYN_B", pos_m: 150}
+        - {t: 400, veh: H, edge: "SYN_A>SYN_B", pos_m: 450}
+      expect: []
+      must_not:
+        - "No E1 at t=240 (and, with S0d, no watch at t=150). The clock starts at the scheduled departure, t=300, and the tram has left by t=330."
+
+    - id: V03
+      name: Lone tram at a stop, after its scheduled departure
+      synthetic: true
+      setup: {platform: SYN_A at pos_m 0 of SYN_A>SYN_B, scheduled_departure_t: 90}
+      fixes:
+        - {t: 0,   veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 80,  veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 150, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 240, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 330, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 420, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 510, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 600, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 690, veh: H, edge: "SYN_A>SYN_B", pos_m: 0}
+      expect:
+        - {t: 240, event: watch, tier: STRETCH, stretch_row: S0d, jam_key: "SYN_A>SYN_B", why: "150 s after the scheduled departure, at or over 144 s"}
+        - {t: 690, lone_flag: set, veh: H, since_t: 90, still_s: 600, jam_key: "SYN_A>SYN_B", why: "lone tram at a stop, 600 s after its scheduled departure at t=90"}
+      must_not:
+        - "No incident at any time. A lone tram never opens a jam."
+        - "No flag at t=600. The tram has stood for 600 s, but only 510 s have passed since the scheduled departure."
+        - "No jam record, no jam event, nothing for the Better Stack writer."
+
+    - id: V04
+      name: Stall with one follower
+      synthetic: true
+      fixes:
+        - {t: 0,   veh: H,  edge: "SYN_A>SYN_B", pos_m: 300, line: SYN1}
+        - {t: 60,  veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500, line: SYN2}
+        - {t: 80,  veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 120, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 150, veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 180, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 240, veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+      expect:
+        - {t: 150, event: watch,    tier: STRETCH, stretch_row: S0d, jam_key: "SYN_A>SYN_B", why: "head 150 s still"}
+        - {t: 240, event: incident, jam_key: "SYN_A>SYN_B", jam_id_time_t: 240, n_queued: 1, signals: [E1, E2], why: "head 240 s with 4 fixes; F1 is 400 m behind, still 120 s with 3 fixes since t=180"}
+      severity_at_incident: {level: minor, n_queued: 1, lines: 2, score: 8, why: "1 queued is minor; two lines add nothing. Score (1 + 1) x 4 min = 8, for ranking only."}
+
+    # V05 is intentionally unused.
+    - id: V06
+      name: Scheduled hold
+      synthetic: true
+      setup:
+        t0_local: "01:00"
+        platform: SYN_A at pos_m 0 of SYN_A>SYN_B
+        scheduled_departure_t: 0
+        treat_as_listed_in_scheduled_holds: {stop_name: SYN_A_NAME, hours_local: {from: "00:00", to: "05:00"}}
+      fixes:
+        - {t: 0,   veh: H,  edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 60,  veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 80,  veh: H,  edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 120, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 150, veh: H,  edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 180, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 240, veh: H,  edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 330, veh: H,  edge: "SYN_A>SYN_B", pos_m: 0}
+        - {t: 420, veh: H,  edge: "SYN_A>SYN_B", pos_m: 200}
+        - {t: 480, veh: H,  edge: "SYN_A>SYN_B", pos_m: 500}
+      expect: []
+      must_not:
+        - "No incident (and, with S0d, no watch). The stop and hour are on the hold list, so no stall clock starts (G2). Without the list this would be an incident at t=240."
+
+    - id: V07
+      name: Silence over 300 s
+      synthetic: true
+      fixes:
+        - {t: 0,   veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 80,  veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 700, veh: H, edge: "SYN_B>SYN_C", pos_m: 200}
+      expect:
+        - {t: 380, vehicle_state: NO_SIGNAL, veh: H, why: "no fresh fix for 300 s after t=80; set on a tick, not on a fix"}
+        - {t: 700, vehicle_state: back in signal, veh: H, why: "fresh fix, 500 m further on"}
+      must_not:
+        - "No incident (and, with S0d, no watch). A silent tram is not a stalled tram, however long the silence."
+
+    - id: V08
+      name: Growing, then clear on 2 fixes over 100 m
+      synthetic: true
+      fixes:
+        - {t: 0,   veh: H,  edge: "SYN_A>SYN_B", pos_m: 300, line: SYN1}
+        - {t: 60,  veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500, line: SYN2}
+        - {t: 80,  veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 120, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 150, veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 180, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 240, veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 260, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 280, veh: F2, edge: "SYN_Z>SYN_A", pos_m: 450, line: SYN1}
+        - {t: 330, veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 340, veh: F2, edge: "SYN_Z>SYN_A", pos_m: 450}
+        - {t: 350, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 400, veh: F2, edge: "SYN_Z>SYN_A", pos_m: 450}
+        - {t: 420, veh: H,  edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 440, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 500, veh: H,  edge: "SYN_A>SYN_B", pos_m: 450}
+        - {t: 560, veh: H,  edge: "SYN_A>SYN_B", pos_m: 590}
+        - {t: 580, veh: F1, edge: "SYN_Z>SYN_A", pos_m: 590}
+        - {t: 600, veh: F2, edge: "SYN_Z>SYN_A", pos_m: 540}
+        - {t: 640, veh: F1, edge: "SYN_A>SYN_B", pos_m: 150}
+        - {t: 660, veh: F2, edge: "SYN_A>SYN_B", pos_m: 40}
+      expect:
+        - {t: 150, event: watch,    tier: STRETCH, stretch_row: S0d, jam_key: "SYN_A>SYN_B", why: "head 150 s still"}
+        - {t: 240, event: incident, jam_key: "SYN_A>SYN_B", jam_id_time_t: 240, n_queued: 1, signals: [E1, E2], why: "as V04"}
+        - {t: 400, event: growing,  jam_key: "SYN_A>SYN_B", n_queued: 2, level_after: major, why: "F2 still 120 s with 3 fixes, 450 m behind the head; n_queued rose from 1 to 2, and 2 queued is major"}
+        - {t: 560, event: clearing, jam_key: "SYN_A>SYN_B", why: "head fixes at t=500 (150 m away) and t=560 (290 m away): 2 fresh fixes over 100 m from the stall point"}
+        - {t_window: [780, 840], event: cleared, jam_key: "SYN_A>SYN_B", why: "n_queued is 0 from t=600 (first fix beyond 30 m) or t=660 (second), plus 180 s; both are before 560 + 600"}
+      must_not:
+        - "No clearing at t=500. One fix beyond 100 m is not enough."
+        - "The jam_id keeps the time t=240 in every event."
+        - "The stored level never drops. It is major from t=400 to the end, also when n_queued falls to 0."
+      severity_at_incident: {level: minor, n_queued: 1, lines: 2, score: 8, why: "as V04"}
+      ownership:
+        - {t: 240, jam_key: "SYN_A>SYN_B", owner: false, part_of: null, why: "minor, below the floor major"}
+        - {t: 400, jam_key: "SYN_A>SYN_B", owner: true,  part_of: null, why: "major, and no other open jam is an owner"}
+
+    - id: V09
+      name: Reopen within the cooldown
+      synthetic: true
+      setup: "Run V08 first. Its jam is CLEARED at t=780 to 840. Then feed the fixes below."
+      fixes:
+        - {t: 900,  veh: H2, edge: "SYN_A>SYN_B", pos_m: 300, line: SYN2}
+        - {t: 960,  veh: F3, edge: "SYN_Z>SYN_A", pos_m: 500, line: SYN1}
+        - {t: 980,  veh: H2, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 1020, veh: F3, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 1050, veh: H2, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 1080, veh: F3, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 1140, veh: H2, edge: "SYN_A>SYN_B", pos_m: 300}
+      expect:
+        - {t: 1050, event: watch,    tier: STRETCH, stretch_row: S0d, jam_key: "SYN_A>SYN_B", why: "H2 150 s still"}
+        - {t: 1140, event: incident, jam_key: "SYN_A>SYN_B", jam_id_time_t: 240, n_queued: 1, signals: [E1, E2], reopened: true, why: "stall began at t=900 and fired at t=1140, both within 600 s of CLEARED; same jam_key, so the same jam reopens"}
+      must_not:
+        - "No new jam_id. The id still carries the time t=240."
+
+    - id: V10
+      name: Recorder gap
+      synthetic: true
+      setup: {manifest_gaps: [{from_t: 160, to_t: 520}], note: "No snapshot exists inside the gap."}
+      fixes:
+        - {t: 0,   veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 80,  veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 150, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 530, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+        - {t: 610, veh: H, edge: "SYN_A>SYN_B", pos_m: 300}
+      expect:
+        - {t: 150, event: watch, tier: STRETCH, stretch_row: S0d, jam_key: "SYN_A>SYN_B", why: "150 s still before the gap"}
+      must_not:
+        - "No incident anywhere. There is no E2, and a lone tram never opens a jam."
+        - "No lone flag, and above all not at t=610. Bridging the gap would give 610 s of stillness and a flag. The gap resets the clocks: the new run starts at the first fresh fix after the gap (t=530), so the still time at t=610 is 80 s. With S0d, no second watch fires."
+        - "CORE: no event and no flag at all. The vector still tests the gap reset: a bridged clock would give a lone flag at t=610."
+        - "NO_SIGNAL is not set by the gap. A gap is nobody's silence."
+
+    - id: V11
+      name: First stop and last stop of a trip
+      synthetic: true
+      setup: "H waits at the first stop of its trip (current_stop_sequence 1, trip not started). L stands at the last stop of its trip."
+      fixes:
+        - {t: 0,   veh: H, edge: "SYN_A>SYN_B", pos_m: 0,   current_stop_sequence: 1}
+        - {t: 0,   veh: L, edge: "SYN_B>SYN_C", pos_m: 600, at_last_stop: true}
+        - {t: 150, veh: H, edge: "SYN_A>SYN_B", pos_m: 0,   current_stop_sequence: 1}
+        - {t: 150, veh: L, edge: "SYN_B>SYN_C", pos_m: 600, at_last_stop: true}
+        - {t: 300, veh: H, edge: "SYN_A>SYN_B", pos_m: 0,   current_stop_sequence: 1}
+        - {t: 300, veh: L, edge: "SYN_B>SYN_C", pos_m: 600, at_last_stop: true}
+        - {t: 450, veh: H, edge: "SYN_A>SYN_B", pos_m: 0,   current_stop_sequence: 1}
+        - {t: 450, veh: L, edge: "SYN_B>SYN_C", pos_m: 600, at_last_stop: true}
+        - {t: 600, veh: H, edge: "SYN_A>SYN_B", pos_m: 0,   current_stop_sequence: 1}
+        - {t: 600, veh: L, edge: "SYN_B>SYN_C", pos_m: 600, at_last_stop: true}
+      expect: []
+      must_not:
+        - "No incident (and, with S0d, no watch). Both trams fall under G3."
+        - "No lone flag at t=600, though both trams have stood for 600 s. G3 runs no clock for them."
+
+    - id: V12
+      name: Mass event
+      synthetic: true
+      setup: "Six separate edges, SYN_M1>SYN_N1 to SYN_M6>SYN_N6. On each one, play the fixes of V04 with its own head and follower, all at the same times."
+      fixes: "V04, six times, on six edges"
+      expect:
+        - {t: 150, event: watch, tier: STRETCH, stretch_row: S0d, count: 6, why: "one per edge"}
+      must_not:
+        - "No incident at t=240. Six edges would enter INCIDENT in one tick, and more than 5 opens nothing."
+        - "CORE: no event at all. Each edge has E1 and E2 at t=240, so the guard is what stops the six incidents."
+
+    - id: V13
+      name: Stalled bus gets a flag and no jam
+      synthetic: true
+      setup: "B is a bus (vehicle_id service-3-SYNB), in service, mid-trip."
+      fixes: "One fresh fix of B every 100 s at the same place (edge none, pos_m 0), from t=0 to t=7200. That is 73 fixes."
+      expect:
+        - {t: 7200, bus_flag: STALLED, veh: B, why: "within 50 m for 7200 s = 2 h; listed in bus_stalled[]; not drawn on the map"}
+      must_not:
+        - "No flag before t=7200. In particular none at t=7100."
+        - "No watch, no incident, no jam record, nothing for the Better Stack writer."
+
+    - id: V14
+      name: Two jams that share a stop name give one owner
+      synthetic: true
+      setup:
+        extra_edges:
+          "SYN_E>SYN_B2":  {length_m: 600, next: ["SYN_B2>SYN_D"]}
+          "SYN_B2>SYN_D":  {length_m: 600, next: []}
+        extra_stop_names: {SYN_E: SYN_E_NAME, SYN_B2: SYN_B_NAME, SYN_D: SYN_D_NAME}
+        note: "SYN_B and SYN_B2 are two platforms of one stop, SYN_B_NAME. Jam SYN_A>SYN_B has the stop names SYN_A_NAME and SYN_B_NAME. Jam SYN_B2>SYN_D has SYN_B_NAME and SYN_D_NAME."
+        floor: major
+      fixes: "V08 up to and including t=400, twice, at the same times: once as listed (head on SYN_A>SYN_B, followers on SYN_Z>SYN_A), once with its own three trams (head on SYN_B2>SYN_D, followers on SYN_E>SYN_B2, same pos_m and lines)."
+      expect:
+        - {t: 150, event: watch,    tier: STRETCH, stretch_row: S0d, count: 2, why: "one per edge"}
+        - {t: 240, event: incident, jam_key: "SYN_A>SYN_B",  jam_id_time_t: 240, n_queued: 1, signals: [E1, E2], why: "as V04"}
+        - {t: 240, event: incident, jam_key: "SYN_B2>SYN_D", jam_id_time_t: 240, n_queued: 1, signals: [E1, E2], why: "as V04"}
+        - {t: 400, event: growing,  jam_key: "SYN_A>SYN_B",  n_queued: 2, level_after: major, why: "as V08"}
+        - {t: 400, event: growing,  jam_key: "SYN_B2>SYN_D", n_queued: 2, level_after: major, why: "as V08"}
+      ownership:
+        - {t: 240, jam_key: "SYN_A>SYN_B",  owner: false, part_of: null, why: "minor, below the floor, and no owner is open"}
+        - {t: 240, jam_key: "SYN_B2>SYN_D", owner: false, part_of: null, why: "the same"}
+        - {t: 400, jam_key: "SYN_A>SYN_B",  owner: true,  part_of: null, why: "both reach major in one tick with the same level and the same score, (1 + 2) x 400 s / 60 = 20; SYN_A>SYN_B sorts first by jam_key ascending"}
+        - {t: 400, jam_key: "SYN_B2>SYN_D", owner: false, part_of: "the jam_id of SYN_A>SYN_B (time t=240)", why: "it shares the stop name SYN_B_NAME with the owner"}
+      must_not:
+        - "No second owner. The Better Stack writer gets 1 create, not 2."
+        - "part_of is not set at t=240. A jam attaches only to an owner, and no owner is open before t=400."
+
+    - id: V15
+      name: The part_of window, 600 s after the owner is CLEARED
+      synthetic: true
+      setup:
+        extra_edges:
+          "SYN_E>SYN_A2":  {length_m: 600, next: ["SYN_A2>SYN_D"]}
+          "SYN_A2>SYN_D":  {length_m: 600, next: []}
+          "SYN_F>SYN_A3":  {length_m: 600, next: ["SYN_A3>SYN_G"]}
+          "SYN_A3>SYN_G":  {length_m: 600, next: []}
+        extra_stop_names: {SYN_E: SYN_E_NAME, SYN_A2: SYN_A_NAME, SYN_D: SYN_D_NAME, SYN_F: SYN_F_NAME, SYN_A3: SYN_A_NAME, SYN_G: SYN_G_NAME}
+        note: "SYN_A, SYN_A2 and SYN_A3 are three platforms of one stop, SYN_A_NAME. Owner O is the jam SYN_A>SYN_B of V08. Jam A is SYN_A2>SYN_D. Jam B is SYN_A3>SYN_G. All three have the stop name SYN_A_NAME, on three different jam_keys, so the cooldown plays no part."
+        floor: major
+        clock: "C = the t of the cleared event of O in this run (780 to 840, as V08). Every time below is counted from C."
+      fixes: "Three parts. (1) V08 in full, as listed: O fires at t=240, is major and an owner from t=400, and is CLEARED at C. (2) Jam A: V08 up to and including its t=400, with its own three trams (head on SYN_A2>SYN_D, followers on SYN_E>SYN_A2, same pos_m and lines), every time shifted by C+300. So A fires at C+540 with 1 queued and grows to 2 queued at C+700. Its head keeps one fresh fix every 80 s at the same place until C+780. (3) Jam B: V04 with its own trams (head on SYN_A3>SYN_G, follower F1 on SYN_F>SYN_A3) plus a second follower F2 (SYN_F>SYN_A3, pos_m 450, line SYN1, fresh fixes at the same times as F1), every time shifted by C+420. So B fires at C+660 with 2 queued."
+      expect:
+        - {t: 240,     event: incident, jam_key: "SYN_A>SYN_B",  jam_id_time_t: 240, n_queued: 1, signals: [E1, E2], why: "as V08"}
+        - {t: 400,     event: growing,  jam_key: "SYN_A>SYN_B",  n_queued: 2, level_after: major, why: "as V08"}
+        - {t: 560,     event: clearing, jam_key: "SYN_A>SYN_B",  why: "as V08"}
+        - {t: "C",     event: cleared,  jam_key: "SYN_A>SYN_B",  why: "as V08, t_window 780 to 840; the window of O runs to C+600"}
+        - {t: "C+540", event: incident, jam_key: "SYN_A2>SYN_D", n_queued: 1, signals: [E1, E2], why: "as V04, shifted"}
+        - {t: "C+660", event: incident, jam_key: "SYN_A3>SYN_G", n_queued: 2, signals: [E1, E2], why: "head 240 s with 4 fixes; F1 and F2 both still 120 s with 3 fixes"}
+        - {t: "C+700", event: growing,  jam_key: "SYN_A2>SYN_D", n_queued: 2, level_after: major, why: "as V08, shifted"}
+      ownership:
+        - {t: 400,     jam_key: "SYN_A>SYN_B",  owner: true,  part_of: null, why: "major, and no owner's incident is open: create 1"}
+        - {t: "C+540", jam_key: "SYN_A2>SYN_D", owner: false, part_of: "the jam_id of SYN_A>SYN_B (time t=240)", why: "it shares SYN_A_NAME with owner O, CLEARED 540 s ago, inside part_of_window_s; minor attaches too"}
+        - {t: "C+660", jam_key: "SYN_A3>SYN_G", owner: true,  part_of: null, why: "major at its fire; O was CLEARED 660 s ago, so its incident is no longer open; A is attached and is no owner: create 2"}
+        - {t: "C+700", jam_key: "SYN_A2>SYN_D", owner: false, part_of: "the jam_id of SYN_A>SYN_B (time t=240)", why: "A is now major and still open, but part_of never changes"}
+      writer:
+        - {t: 400,     call: create,  jam_key: "SYN_A>SYN_B",  why: "owner O"}
+        - {t: "C+600", call: resolve, jam_key: "SYN_A>SYN_B",  why: "first poll at or after C + part_of_window_s; A is still open"}
+        - {t: "C+660", call: create,  jam_key: "SYN_A3>SYN_G", why: "owner B: a second incident"}
+      totals: {creates: 2, breaker_count: "2 of 6", jams_with_part_of: 1}
+      must_not:
+        - "No create for A, at C+540, at C+700 or later. An attached jam never creates an incident of its own."
+        - "No resolve at C. The incident of O stays open until C+600."
+        - "The resolve at C+600 does not wait for A. A keeps part_of and its card line 'part of #{incident_id}' after it."
+        - "B does not get part_of. The window of O ended at C+600, and A is not an owner (no chaining)."
+        - "No third create. The breaker count is 2 of 6, so the breaker does not trip."
+
+    - id: V16
+      name: An owner that restarts inside its part_of window
+      synthetic: true
+      setup:
+        run_first: "V08 in full, then the fixes of V09. Owner O is the jam SYN_A>SYN_B: major and an owner from t=400, CLEARED at C (780 to 840), reopened by the incident event at t=1140 (V09). That is C+300 to C+360, inside part_of_window_s. Then feed the fixes below."
+        floor: major
+        clock: "C = the t of the first cleared event of O (780 to 840, as V08). C2 = the t of its second cleared event."
+      fixes:
+        - {t: 1160, veh: F3, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 1220, veh: H2, edge: "SYN_A>SYN_B", pos_m: 450}
+        - {t: 1240, veh: F3, edge: "SYN_Z>SYN_A", pos_m: 500}
+        - {t: 1280, veh: H2, edge: "SYN_A>SYN_B", pos_m: 590}
+        - {t: 1300, veh: F3, edge: "SYN_Z>SYN_A", pos_m: 590}
+        - {t: 1360, veh: F3, edge: "SYN_A>SYN_B", pos_m: 150}
+      expect:
+        - {t: 1280, event: clearing, jam_key: "SYN_A>SYN_B", why: "H2 fixes at t=1220 (150 m away) and t=1280 (290 m away): 2 fresh fixes over 100 m from the stall point"}
+        - {t_window: [1480, 1540], event: cleared, jam_key: "SYN_A>SYN_B", why: "this is C2: n_queued is 0 from t=1300 (first fix beyond 30 m) or t=1360 (second), plus 180 s; both are before 1280 + 600"}
+      ownership:
+        - {t: 1140, jam_key: "SYN_A>SYN_B", owner: true, part_of: null, why: "the same jam reopened inside the window of its own incident; it stays the owner of the SAME incident; the stored level is still major"}
+      writer:
+        - {t: 400,      call: create,  jam_key: "SYN_A>SYN_B", why: "owner O, as V15"}
+        - {t: "C2+600", call: resolve, jam_key: "SYN_A>SYN_B", why: "first poll at or after C2 + part_of_window_s; the window started again at C2"}
+      totals: {creates: 1, resolves: 1, breaker_count: "1 of 6"}
+      must_not:
+        - "No new create at t=1140 or later. The reopened jam keeps its jam_id (time t=240) and its incident."
+        - "No resolve at C+600 (t=1380 to 1440). The restart at t=1140 dropped the pending resolve, and the jam is open at that tick."
+        - "No resolve at C2. The incident stays open until C2+600."
+        - "No Better Stack call at the restart. The incident is still open, so nothing is reopened there. The S3 reopen is for an incident that was already resolved."

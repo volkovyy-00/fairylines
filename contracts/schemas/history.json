@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "history.json",
+  "title": "Fairy Lines history index (body of GET /api/history/index)",
+  "tier": "CORE",
+  "description": "Tier: CORE (rows 6, 12, 13). One file, at most 25 KB gzip, written by the batch pass as derived/history/index.json.gz. It holds the whole recording since first_ts: 5-min bins, the jam list (the jam marks of the track), the gaps and the doors. The CORE rewinder draws its one track over the whole recording and its day picker from this file; a step on the one-day track then loads one 5-min chunk (contracts/chunks.md). Cache-Control: public, s-maxage=60, stale-while-revalidate=60. Not in this file, and still STRETCH (S1): the hourly keyframes /chunks/v1/{day}/h{HH}.json.gz, the 600x speed and the smooth drag preview. Component: contracts/components.md, section 7.12. Every example value is a placeholder: example, not real data.",
+  "x-tiers": {
+    "index": "CORE: every field of this file.",
+    "day_picker": "CORE: one bulb per entry of days[]. Tapping a bulb opens that day in the rewinder.",
+    "other_doors": "STRETCH (S2): the jump from a day's bulb to that day's worst jam. days[].door is filled for every day in any case.",
+    "keyframes": "STRETCH (S1): a separate route, not part of this file."
+  },
+  "$ref": "#/$defs/HistoryIndex",
+  "$defs": {
+    "HistoryIndex": {
+      "type": "object",
+      "required": ["v", "detector_version", "first_ts", "last_ts", "t0", "step_s", "n", "open", "gaps", "jams", "days"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "type": "integer", "const": 1, "description": "Format version of this file." },
+        "detector_version": { "type": "integer", "examples": [1], "description": "detector_version of contracts/detector.yaml that built this index." },
+        "first_ts": { "type": "string", "format": "date-time", "description": "As in the manifest: min(snapshot_ts) in the lake, ISO 8601 UTC. The track starts here. Screens show it in Prague time." },
+        "last_ts": { "type": "string", "format": "date-time", "description": "As in the manifest, ISO 8601 UTC. The track ends here." },
+        "t0": { "type": "string", "format": "date-time", "description": "Start of bin 0: the 5-min mark that holds first_ts, Prague local time with offset." },
+        "step_s": { "type": "integer", "const": 300, "description": "Bin length in seconds: 5 minutes." },
+        "n": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "examples": [[412, 409]], "description": "Trams seen, one value per bin: the number of distinct tram vehicle_ids with at least one position row inside the bin, e.g. 412. Bin k starts at t0 + k x step_s. Rows are put in bins by snapshot_ts converted to Prague local time." },
+        "open": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "examples": [[1, 0]], "description": "Open jams, one value per bin: the number of jams open at the end of the bin, e.g. 1. Same length as n." },
+        "gaps": { "type": "array", "items": { "$ref": "incident.json#/$defs/Gap" }, "description": "Recorder gaps over the whole recording, from the manifest. The track draws a gap as a gap." },
+        "jams": { "type": "array", "items": { "$ref": "incident.json#/$defs/AnomalyJam" }, "description": "Every jam of the recording (owners, attached and minor), in the same item shape as /api/anomalies/{day}. The track draws one mark per jam, from t_start to t_clear. Every mark carries jam_id and area_name, a string that is never null: its own area's name for an owner jam, its owner's area name when part_of is set, otherwise from_name (the batch pass puts it on every mark; AnomalyJam in incident.json), e.g. \"Karlovo náměstí\". A lone-tram flag is not a jam and has no mark." },
+        "days": {
+          "type": "array",
+          "description": "One entry per recorded day, oldest first: the day picker and the doors. The last entry is today (the Prague date of the build) with partial false and door null; today's jams are live and are not in jams[]: their marks come from /api/anomalies/{today} (contracts/module-interfaces.md, run_batch). Example: day 2026-12-09, partial false, door null.",
+          "items": {
+            "type": "object",
+            "required": ["day", "partial", "door"],
+            "additionalProperties": false,
+            "properties": {
+              "day": { "type": "string", "format": "date", "description": "Prague local date.", "examples": ["{YYYY-MM-DD}"] },
+              "partial": { "type": "boolean", "description": "Marks the first day of the recording." },
+              "door": { "anyOf": [{ "$ref": "incident.json#/$defs/JamId" }, { "type": "null" }], "description": "As door in /api/anomalies/{day}: the day's worst REAL detected owner jam in the order of contracts/severity.md, or null." }
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "v": 1,
+          "detector_version": 1,
+          "first_ts": "{first_ts}",
+          "last_ts": "{last_ts}",
+          "t0": "{ts}",
+          "step_s": 300,
+          "n": [0, 0],
+          "open": [0, 0],
+          "gaps": [],
+          "jams": [],
+          "days": [{ "day": "{YYYY-MM-DD}", "partial": true, "door": null }]
+        }
+      ]
+    }
+  }
+}
