@@ -28,6 +28,10 @@ import {
   fetchPresets,
   fetchStats,
 } from './api';
+import {
+  blockConsentLabel,
+  type PendingBlock,
+} from './blockConsent';
 import { fmtDMon, fmtHm, isOpenJam, toCompactMark } from './format';
 import { buildCard } from './incident/cardCopy';
 import { IncidentCard } from './incident/IncidentCard';
@@ -41,6 +45,7 @@ import {
 } from './mapBridge';
 import type { CreateMap, MapApi } from './mapTypes';
 import { About } from './sheet/About';
+import { BlockConsent } from './sheet/BlockConsent';
 import { ClosureSheet } from './sheet/ClosureSheet';
 import { CountersRow } from './sheet/CountersRow';
 import { Hero, OtherJamRow } from './sheet/Hero';
@@ -117,6 +122,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const [sliderMin, setSliderMin] = useState(0);
   const [ageS, setAgeS] = useState(0);
   const [nowTick, setNowTick] = useState(0);
+  /** Map tap selection — WHAT-IF starts only after consent confirm. */
+  const [pendingBlock, setPendingBlock] = useState<PendingBlock | null>(null);
+  const pendingBlockRef = useRef<PendingBlock | null>(null);
+  pendingBlockRef.current = pendingBlock;
+  const frozenLiveRef = useRef<LiveFile | null>(null);
 
   const mode = appMode(clockState);
   const replay = mode === 'REPLAY';
@@ -128,18 +138,65 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   }, [incidents]);
 
   useEffect(() => {
+    if (blocking) setPendingBlock(null);
+  }, [blocking]);
+
+  useEffect(() => {
     const id = window.setInterval(() => setNowTick((n) => n + 1), 1000);
     return () => window.clearInterval(id);
   }, []);
 
+  const clockRef = useRef(clockState);
+  clockRef.current = clockState;
+
+  const dismissPendingBlock = useCallback(() => {
+    setPendingBlock(null);
+    const map = mapRef.current;
+    if (!map) return;
+    if (!clockRef.current.block) {
+      map.setBlock(null);
+      map.setSelection(null);
+    }
+  }, []);
+
+  const offerBlock = useCallback((pending: PendingBlock, map: MapApi) => {
+    if (appMode(clockRef.current) === 'WHAT-IF') return;
+    setPendingBlock(pending);
+    map.setSelection(
+      pending.kind === 'stop_area' ? { kind: 'stop', id: pending.key } : null,
+    );
+    map.setBlock(
+      pending.kind === 'stop_area'
+        ? { kind: 'stop_area', key: pending.key }
+        : { kind: 'edge', key: pending.key },
+    );
+    if (pending.kind === 'stop_area') {
+      map.fitStop(pending.key, sheetPadding(sheetPx('peek', false)));
+    }
+  }, []);
+
+  const confirmBlock = useCallback(() => {
+    const prev = pendingBlockRef.current;
+    if (!prev) return;
+    setPendingBlock(null);
+    setSliderMin(0);
+    setSelectedId(null);
+    setJamFile(null);
+    setOwnerFile(null);
+    setClock({ block: prev.key, min: 30, t: null, jam: null });
+    setHeight('half');
+  }, [setClock]);
+
   const selectJam = useCallback(
     (jamId: string, map?: MapApi | null) => {
+      setPendingBlock(null);
       setSelectedId(jamId);
       setClock({ jam: jamId, block: null, min: null });
       setHeight('half');
       const m = map ?? mapRef.current;
       const jam = incidentsRef.current?.jams.find((j) => j.jam_id === jamId);
       if (m && jam) {
+        m.setBlock(null);
         m.setSelection({ kind: 'jam', id: jamId });
         m.fitBounds(
           {
@@ -172,15 +229,23 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
         /* launch frame waits for first incidents */
       }),
       map.on('tap-stop', ({ area_key }) => {
-        setClock({ block: area_key, min: 30, t: null, jam: null });
-        setHeight('half');
+        offerBlock({ kind: 'stop_area', key: area_key }, map);
       }),
       map.on('tap-edge', ({ edge }) => {
-        setClock({ block: edge, min: 30, t: null, jam: null });
-        setHeight('half');
+        offerBlock({ kind: 'edge', key: edge }, map);
       }),
       map.on('tap-jam', ({ jam_id }) => {
         selectJam(jam_id, map);
+      }),
+      map.on('tap-empty', () => {
+        setPendingBlock((prev) => {
+          if (!prev) return null;
+          if (!clockRef.current.block) {
+            map.setBlock(null);
+            map.setSelection(null);
+          }
+          return null;
+        });
       }),
     ];
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -194,7 +259,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       mapRef.current = null;
       setMapApi(null);
     };
-  }, [createMap, setClock, selectJam]);
+  }, [createMap, selectJam, offerBlock]);
 
   // Polls
   useEffect(() => {
@@ -400,21 +465,38 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   }, [closure, sliderMin, clockState.block]);
 
   // LIVE vehicles only — REPLAY frames are owned by L10 useRewind.
+  // WHAT-IF freezes the frame at the consent-confirm moment and dims sparks.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !live || !incidents) return;
-    if (replay) return;
+    if (!map) return;
+    if (replay) {
+      frozenLiveRef.current = null;
+      map.setTramDim(false);
+      return;
+    }
+    if (blocking) {
+      if (!frozenLiveRef.current && live) frozenLiveRef.current = live;
+      const snap = frozenLiveRef.current;
+      if (!snap || !incidents) return;
+      map.setDataMode('LIVE');
+      map.setVehicles(buildVehicleFrame(snap, incidents, 'LIVE'), {
+        slideMs: 0,
+      });
+      map.setTramDim(true);
+      return;
+    }
+    frozenLiveRef.current = null;
+    map.setTramDim(false);
+    if (!live || !incidents) return;
     map.setDataMode('LIVE');
     map.setVehicles(buildVehicleFrame(live, incidents, 'LIVE'), {
       slideMs: 10_000,
     });
-    if (!blocking) {
-      map.setJams(liveToMapJams(incidents.jams));
-      if (jamFile) {
-        const fc = jamFile.forecasts.at(-1);
-        if (fc) map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
-        else map.setSnowdrift(null);
-      }
+    map.setJams(liveToMapJams(incidents.jams));
+    if (jamFile) {
+      const fc = jamFile.forecasts.at(-1);
+      if (fc) map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
+      else map.setSnowdrift(null);
     }
     if (selectedId) map.setSelection({ kind: 'jam', id: selectedId });
   }, [live, incidents, jamFile, selectedId, replay, blocking]);
@@ -522,17 +604,20 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
 
   const backToLive = useCallback(() => {
     rewind.backToLive();
+    setPendingBlock(null);
     setSelectedId(null);
     setJamFile(null);
     setOwnerFile(null);
     setClosure(null);
     setSliderMin(0);
     setHeight('peek');
+    frozenLiveRef.current = null;
     const map = mapRef.current;
     if (!map) return;
     map.setBlock(null);
     map.setSnowdrift(null);
     map.setSelection(null);
+    map.setTramDim(false);
     map.setDataMode('LIVE');
   }, [rewind]);
 
@@ -563,10 +648,15 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   };
 
   const startPreset = (p: Preset) => {
+    setPendingBlock(null);
     setClock({ block: p.target, min: p.minutes, t: null, jam: null });
     setHeight('half');
     setSliderMin(0);
   };
+
+  const consentLabel = pendingBlock
+    ? blockConsentLabel(pendingBlock, mapApi?.topology() ?? null)
+    : '';
 
   if (!webglOk) {
     return (
@@ -590,6 +680,22 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       </button>
     ) : null;
 
+  const closureLabel = (() => {
+    if (
+      pinnedPreset &&
+      clockState.block === pinnedPreset.target
+    ) {
+      return pinnedPreset.label;
+    }
+    if (!clockState.block) return 'Block';
+    return blockConsentLabel(
+      clockState.block.startsWith('area:')
+        ? { kind: 'stop_area', key: clockState.block }
+        : { kind: 'edge', key: clockState.block },
+      mapApi?.topology() ?? null,
+    );
+  })();
+
   return (
     <div className="fl-phone">
       <div className="slot-hud" data-slot="hud">
@@ -599,9 +705,18 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
           replayTs={replayTs}
           speed={speedOf(clockState)}
           modelled={showModelled}
+          onExitWhatIf={blocking ? backToLive : undefined}
         />
       </div>
       <div ref={mapEl} className="fl-map slot-map" data-slot="map" aria-label="Map" />
+
+      {pendingBlock && !blocking ? (
+        <BlockConsent
+          label={consentLabel}
+          onConfirm={confirmBlock}
+          onDismiss={dismissPendingBlock}
+        />
+      ) : null}
 
       <div className="slot-phone-host" data-slot="phone">
         <Sheet
@@ -612,11 +727,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
         >
           {blocking && closure ? (
             <ClosureSheet
-              label={
-                pinnedPreset && clockState.block === pinnedPreset.target
-                  ? pinnedPreset.label
-                  : (clockState.block ?? 'Block')
-              }
+              label={closureLabel}
               closure={closure}
               blockMin={(clockState.min ?? 30) as 10 | 20 | 30 | 60}
               sliderMin={sliderMin}

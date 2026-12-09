@@ -31,8 +31,10 @@ export function StatusBadge(props: {
   replayTs?: string | null;
   speed?: 1 | 10 | 60;
   modelled?: boolean;
+  /** WHAT-IF banner exit — clears block via back-to-live. */
+  onExitWhatIf?: () => void;
 }) {
-  const { mode, ageS, replayTs, speed = 1, modelled } = props;
+  const { mode, ageS, replayTs, speed = 1, modelled, onExitWhatIf } = props;
   const text = statusBadgeText({ mode, ageS, replayTs, speed });
   const className =
     mode === 'LIVE' ? 'fl-live' : mode === 'WHAT-IF' ? 'fl-whatif' : 'fl-replay';
@@ -43,6 +45,15 @@ export function StatusBadge(props: {
         {text}
       </span>
       {modelled ? <span className="fl-chip-modelled">MODELLED</span> : null}
+      {mode === 'WHAT-IF' && onExitWhatIf ? (
+        <button
+          type="button"
+          className="fl-exit-whatif"
+          onClick={onExitWhatIf}
+        >
+          Exit what-if
+        </button>
+      ) : null}
     </div>
   );
 }

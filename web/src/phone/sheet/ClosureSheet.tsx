@@ -5,6 +5,11 @@ import { ModelledChip } from './ModelledChip';
 
 const BLOCK_OPTS = [10, 20, 30, 60] as const;
 
+/** Primary exit copy while the block is still active (owner UX P1#4). */
+export function closureExitLabel(ended: boolean): string {
+  return ended ? 'Back to live map' : 'Exit what-if';
+}
+
 export function ClosureSheet(props: {
   label: string;
   closure: ClosureResponse;
@@ -95,7 +100,7 @@ export function ClosureSheet(props: {
       </div>
 
       <button type="button" className="fl-primary" onClick={onClear}>
-        {ended ? 'Back to live map' : 'Switch it back on'}
+        {closureExitLabel(ended)}
       </button>
     </section>
   );

@@ -77,6 +77,8 @@ export interface MapApi {
   setSnowdrift(input: SnowdriftInput | null): void;
   setBlock(target: BlockTarget | null): void;
   setSelection(sel: Selection): void;
+  /** Dim live tram sparks while WHAT-IF freezes the frame. */
+  setTramDim(on: boolean): void;
   setDataMode(mode: DataMode): void;
   setReducedMotion(on: boolean): void;
   fitStop(areaKey: string, padding: Padding): void;
