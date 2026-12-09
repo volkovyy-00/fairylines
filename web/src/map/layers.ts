@@ -185,51 +185,60 @@ export function addFairySourcesAndLayers(map: MlMap): void {
     },
   );
   // WHAT-IF modelled queue: bright red glow (owner UX), length = queue_m.
-  L('fl-queue-glow', SRC.queue, 'line', {
-    'line-color': '#FF2740',
-    'line-width': [
-      'interpolate',
-      ['exponential', 1.6],
-      ['zoom'],
-      10,
-      11.2,
-      13,
-      16,
-      16,
-      33.6,
-    ],
-    'line-blur': [
-      'interpolate',
-      ['exponential', 1.6],
-      ['zoom'],
-      10,
-      11.2,
-      13,
-      16,
-      16,
-      33.6,
-    ],
-    'line-opacity': 0.72,
-    'line-cap': 'round',
-    'line-join': 'round',
-  });
-  L('fl-queue', SRC.queue, 'line', {
-    'line-color': '#FF6B7D',
-    'line-width': [
-      'interpolate',
-      ['exponential', 1.6],
-      ['zoom'],
-      10,
-      4.2,
-      13,
-      6,
-      16,
-      12.6,
-    ],
-    'line-opacity': 0.95,
-    'line-cap': 'round',
-    'line-join': 'round',
-  });
+  // line-cap / line-join are layout props (MapLibre), not paint.
+  L(
+    'fl-queue-glow',
+    SRC.queue,
+    'line',
+    {
+      'line-color': '#FF2740',
+      'line-width': [
+        'interpolate',
+        ['exponential', 1.6],
+        ['zoom'],
+        10,
+        14,
+        13,
+        22,
+        16,
+        40,
+      ],
+      'line-blur': [
+        'interpolate',
+        ['exponential', 1.6],
+        ['zoom'],
+        10,
+        12,
+        13,
+        18,
+        16,
+        36,
+      ],
+      'line-opacity': 0.78,
+    },
+    { layout: { 'line-cap': 'round', 'line-join': 'round' } },
+  );
+  L(
+    'fl-queue',
+    SRC.queue,
+    'line',
+    {
+      'line-color': '#FF6B7D',
+      'line-width': [
+        'interpolate',
+        ['exponential', 1.6],
+        ['zoom'],
+        10,
+        4.2,
+        13,
+        6,
+        16,
+        12.6,
+      ],
+      'line-opacity': 0.95,
+    },
+    { layout: { 'line-cap': 'round', 'line-join': 'round' } },
+  );
   L('fl-queue-held', SRC.queueHeld, 'circle', {
     'circle-radius': [
       'interpolate',

@@ -556,8 +556,33 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
             ? ({ kind: 'stop_area' as const, key: block })
             : ({ kind: 'edge' as const, key: block });
         map.setBlock(target);
+        const pad = sheetPadding(sheetPx('half', true));
         if (body.target_kind === 'stop_area') {
-          map.fitStop(block, sheetPadding(sheetPx('half', true)));
+          map.fitStop(block, pad);
+        } else {
+          // Frame the blocked stretch above the half sheet so the ✕ / queue show.
+          const topo = map.topology();
+          const edge = topo?.edges.find((e) => e.id === block);
+          const from = edge && topo?.stops.find((s) => s.id === edge.from);
+          const to = edge && topo?.stops.find((s) => s.id === edge.to);
+          if (from && to) {
+            const latPad = 0.0015;
+            const lonPad = 0.002;
+            map.fitBounds(
+              {
+                sw: {
+                  lat: Math.min(from.lat, to.lat) - latPad,
+                  lon: Math.min(from.lon, to.lon) - lonPad,
+                },
+                ne: {
+                  lat: Math.max(from.lat, to.lat) + latPad,
+                  lon: Math.max(from.lon, to.lon) + lonPad,
+                },
+              },
+              pad,
+              16,
+            );
+          }
         }
       } catch {
         /* leave prior */
