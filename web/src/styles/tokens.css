@@ -1,0 +1,105 @@
+/* tier: CORE. STRETCH (S10) only: --twinkle-min, --twinkle-max, --tram-tail. DECK ONLY, not built in the app: :root[data-mode="pitch"]. This file is the source of the values; rules and reasons: docs/design/DESIGN.md. */
+/* contracts/design/tokens.css: Fairy Lines. Source: frontend research (30 Nov 2026) + fixes + pitch rules + the fairy-light look (owner, 4 Dec 2026).
+   Contrast vs --ink #07090F computed (WCAG 2.x). On --surface: gold 10.5:1, ruby 5.3:1. */
+:root{
+  /* surfaces */
+  --ink:#07090F; --midnight:#0D1526; --surface:#131C30; --line-faint:#1E2840;
+  /* text */
+  --text:#FFF4DC;        /* 18.2:1 */
+  --text-muted:#9AA6BF;  /* 8.1:1 (6.9:1 on --surface) */
+  --map-label:#7A8499;   /* 5.3:1 */
+  /* lights */
+  --bulb:#FFE8B0; --bulb-idle:#6E6654; --cable:#2A3350; --amber:#FFB547; --ruby:#FF4D6A; --emerald:#3DDC97;
+  --ice:#8FD3FF; --gold:#F5C542; --lavender:#C9B8FF; --dead:#2A2F3A;   /* gold: the hero number only */
+  /* semantic */
+  --ok:var(--emerald); --degraded:var(--amber); --failed:var(--ruby);
+  --chip-modelled:var(--lavender); --chip-real:var(--emerald); --select:var(--text);
+  --forecast:var(--ice);   /* Snowdrift (MODELLED): amber vanished against the warm strings */
+  --live-text:var(--text); --stale-text:var(--degraded); --replay-text:var(--lavender); --dry-run-text:var(--text);
+  --jam-text:#FF6B7D;      /* jam red for text on --surface, 5.6:1 */
+  /* modes: badges and metro stops only, never cable (PID: metro A green, B yellow, C red; B is lemon so gold stays unique) */
+  --metro-a:#3DDC97; --metro-b:#E6E04A; --metro-c:#FF7A59;
+  --tram:#FFE8B0; --bus:#8FD3FF; --rail:#C9B8FF; --trolleybus:#5FE3D0; --ferry:#6FA8FF;
+  /* type */
+  --font-ui:"Sofia Sans Semi Condensed",system-ui,sans-serif;   /* tabular-nums for every number */
+  --font-num:var(--font-ui);   /* the hero number: the UI face at weight 800 */
+  --fs-14:14px; --fs-17:17px; --fs-20:20px; --fs-24:24px; --fs-32:32px; --fs-hero:84px;
+  --lh-hero:.85; --lh-headline:1.05; --lh-title:1.2; --lh-body:1.35; --lh-label:1.2;
+  --fw-hero:800; --fw-headline:700; --fw-title:600; --fw-body:400; --fw-label:700; --ls-label:.08em;
+  /* spacing 4px base, radii */
+  --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-6:24px; --s-8:32px; --s-12:48px; --tap:56px;
+  --r-sm:6px; --r-md:12px; --r-lg:20px; --r-sheet:24px; --r-pill:999px;
+  /* component sizes */
+  --hairline:1px; --ring:2px; --underline:2px; --badge-h:26px;
+  --chip-line:1.5px; --chip-py:6px; --chip-px:var(--s-3); --live-dot:8px;
+  --handle-w:36px; --handle-h:4px; --handle:var(--bulb-idle); --sheet-pad:var(--s-4);
+  /* motion */
+  --d-instant:120ms; --d-fast:200ms; --d-base:320ms; --d-slow:600ms; --d-snowdrift:1200ms; --d-sheet:var(--d-base);
+  --jam-pulse:1200ms;   /* one sine cycle of the jam pulse (about 0.8 Hz): glow and red stretch 0.6 to 1.0 opacity; burnt-out fillers and stuck trams steady; steady red under prefers-reduced-motion; never in the deck */
+  --twinkle-min:1800ms; --twinkle-max:3600ms;   /* STRETCH S10 */
+  --ease-out:cubic-bezier(.22,1,.36,1); --ease-inout:cubic-bezier(.65,0,.35,1);
+  /* layers */
+  --z-map:0; --z-hud:10; --z-sheet:20; --z-dialog:40; --z-toast:50;
+  /* phone sheet */
+  --safe-b:env(safe-area-inset-bottom); --sheet-peek:132px; --sheet-half:48dvh; --sheet-half-block:60dvh; --sheet-full:88dvh;   /* half: 48 in the app, 60 once a block is set or in REPLAY; never taller than the space under the status line */
+  --sheet-w:390px; --column-w:420px;   /* desktop: the sheet keeps its phone width (CORE); the fixed right column (STRETCH S0f) */
+  /* rewinder track and closure slider. Every slider and track carries a short visible label. */
+  --bar:6px; --thumb:24px; --mark-min:6px;
+  --track:var(--line-faint); --track-recorded:var(--bulb-idle); --thumb-fill:var(--bulb);
+  --jam-mark-fill:var(--dead); --jam-mark-line:var(--ruby); --jam-mark-line-w:1.5px; --jam-mark-h:var(--s-4);
+  --hatch:var(--line-faint); --hatch-w:2px; --hatch-gap:var(--s-1);
+  --snow-w10:var(--s-2); --snow-w20:6px; --snow-w30:var(--s-1);   /* Snowdrift row swatch: the zoom-15 line widths */
+  /* advent door bulbs */
+  --door:var(--s-4); --door-open:var(--s-6); --door-gap:var(--tap); --door-sag:var(--s-2);
+  --door-lit:var(--bulb); --door-unlit:var(--bulb-idle); --door-today:var(--emerald);
+  /* map label plates (Snowdrift +10/+20/+30, stop names); map names are text with a dark edge, no plate */
+  --plate:var(--ink); --plate-py:var(--s-1); --plate-px:var(--s-2); --map-name:var(--text);
+  /* basemap, dimmed to near-black so the lights carry the image. One token per group of @protomaps/basemaps 5.7.2 flavour keys. */
+  --night:#030408;
+  --map-earth:var(--night); --map-landuse:var(--night); --map-water:#0A1120;
+  --map-road-minor:var(--night); --map-road-major:#0A0D16; --map-road-casing:var(--night);
+  --map-rail:#0A0D16; --map-boundary:var(--night); --map-text:#4E586E; --map-text-halo:var(--night);
+  /* fairy lights (rules: docs/design/DESIGN.md, "Fairy-light rules"). Sizes are for zoom 13. */
+  --string-wire:#5A4520; --string-glow:#FFB03A; --string-bulb:#FFE3A3;
+  --string-gap:55;                 /* metres between bulbs at zoom 13 (about 9 px); doubles with each zoom level out, halves once at 14 */
+  --glow-cap-far:.5;               /* halo opacity is multiplied by this at zoom 10, easing to 1 at zoom 13 */
+  --size-far:.42; --size-near:2.1; /* every bulb and halo size is its zoom-13 value times this at zoom 10 and zoom 16 */
+  /* stop bulb = a real tram stop, the biggest fixed light; gold. Only trams are white. */
+  --stop-bulb:#FFC95E; --stop-r:2.9px; --stop-halo-r:9px; --stop-halo-o:.55;
+  --stop-split:110;                /* metres: platforms of one stop further apart than this get a bulb each */
+  --stop-rank-far:5;               /* tram lines at a stop for its bulb to show at every zoom */
+  --stop-rank-mid:4; --stop-z-mid:11.5; --stop-z-minor:12.6;   /* 4 lines from zoom 11.5, 3 lines from 12.1, the rest from 12.6; below that a stop is drawn as a filler */
+  --filler-r:1.3px; --filler-o:.8; /* filler = a small dim bulb between stops, no halo */
+  /* a moving tram: a small white-hot spark; its two fading tail ghosts are STRETCH S10 */
+  --tram-bulb:#FFFFFF; --tram-glow:#FFF6DC; --tram-bulb-r:3px; --tram-halo-r:6.5px; --tram-halo-o:.95;
+  --tram-tail:4.5;                 /* STRETCH S10: px on screen between the spark and each ghost */
+  /* a jam: the stretch between two stop bulbs goes red and pulses slowly; stuck trams are red bulbs */
+  --jam:#FF2740; --jam-hot:#FFD0D6; --jam-out:#4A0F1A;   /* --jam-out: a burnt-out bulb */
+  --jam-glow-w:16px; --jam-glow-o:.62; --jam-bulb-r:2.4px; --jam-halo-r:8px; --stuck-r:3.4px; --stuck-halo-r:15px;
+  --dead-w:3px; --queue-w:6px;     /* "Block the track here": the dashed dead cable and the modelled queue line */
+  --snow-flake:var(--text); --snow-o:.5;   /* optional snowfall over the map; off under prefers-reduced-motion */
+  --metro-o:.45;                   /* metro is not drawn in CORE (no transit layer in the basemap; owner, 7 Dec); buses are not drawn */
+}
+/* DECK ONLY (Meet, 360p): not built in the app; the deck copies these values. */
+/* pitch mode (1920x1080, Google Meet worst case 360p) */
+:root[data-mode="pitch"]{
+  /* every size is checked at one third (1920 -> 640): text 18 px, lines 3 px, the number 100 px */
+  --fs-body:54px; --fs-title:112px; --fs-num:300px; --fs-num-long:200px; --fs-url:118px;   /* --fs-num-long: a hero value of 4 or 5 characters */
+  --line-min:9px; --bar:18px; --thumb:54px; --mark-min:9px;
+  --d-min:600ms;            /* no ease shorter than this on screen */
+  --qr-min-vh:70vh; --qr-hold:12s; --qr-bg:#FFFFFF; --qr-fg:#000000;   /* version 2: 25 modules + 4-module quiet zone each side = 33, 7.6 px each at 360p on a 756 px panel */
+  --fs-label:54px; --fs-card-title:96px; --chip-line:6px; --chip-py:var(--s-2); --chip-px:var(--s-6);
+  --live-dot:var(--s-6); --arming-dot:var(--s-6); --hairline:3px; --plate-py:var(--s-2); --plate-px:var(--s-4);
+  --qr-frame:var(--ink); --qr-url:var(--text);
+  /* the pitch keeps the lights: one soft, wide warm halo per light, sizes in frame pixels (a third of this at 360p) */
+  --pitch-halo-r:36px; --pitch-stop-halo-r:64px; --pitch-halo-o:.6; --pitch-stop-halo-o:.8;
+  --pitch-halo-blur:1;   /* 1 = fades to the edge. Meet fallback, untested: 15px, 24px, blur .15, opacity .4 and .45 */
+  --pitch-cable-o:.45;      /* cables step back so the lights carry the frame */
+  --pitch-dim:.4;           /* the dimmed, frozen phone in B5 and B7 (25 % would vanish at 360p over Meet) */
+  /* stage: no basemap, no tails, no snow, no jam pulse; the stage map is the B7 lights only (B1 photo panels, B2 a photo);
+     trams only, as warm points. The deck's phone shows the app's black basemap and app sizes.
+     One thing moves at a time; scenes change by hard cut; the clock badge shows no seconds. */
+}
+@media (prefers-reduced-motion:reduce){
+  :root{--d-instant:0ms;--d-fast:0ms;--d-base:0ms;--d-slow:0ms;--d-snowdrift:0ms}
+}

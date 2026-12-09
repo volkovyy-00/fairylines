@@ -18,5 +18,5 @@
     "noUncheckedSideEffectImports": true,
     "types": ["vite/client"]
   },
-  "include": ["src"]
+  "include": ["src", "../contracts/design/map-api.ts"]
 }
