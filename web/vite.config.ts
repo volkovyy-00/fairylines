@@ -25,4 +25,19 @@ export default defineConfig({
       },
     },
   ],
+  // Local demo against the live API (no event facts in the client).
+  server: {
+    proxy: {
+      "/api": { target: "https://fairylines.app", changeOrigin: true },
+      "/live": { target: "https://fairylines.app", changeOrigin: true },
+      "/chunks": { target: "https://fairylines.app", changeOrigin: true },
+    },
+  },
+  preview: {
+    proxy: {
+      "/api": { target: "https://fairylines.app", changeOrigin: true },
+      "/live": { target: "https://fairylines.app", changeOrigin: true },
+      "/chunks": { target: "https://fairylines.app", changeOrigin: true },
+    },
+  },
 });
