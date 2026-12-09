@@ -121,23 +121,81 @@ export function nextStepMs(ms: number, stepS = 10): number {
   return snapTo10s(ms) + stepS * 1000;
 }
 
-/** Prefetch keys: 1 ahead at 1x/10x, 2 ahead at 60x. */
+/** Prefetch horizon: keep the next ~2 min of replay time warm (chunk boundaries). */
+export const PREFETCH_AHEAD_MS = 2 * 60 * 1000;
+
+/**
+ * Prefetch keys covering current moment through ~2 min of replay time ahead.
+ * Speed does not shrink the horizon — 60× still needs the next chunk ready.
+ */
 export function prefetchKeys(
   ms: number,
-  speed: 1 | 10 | 60,
+  _speed?: 1 | 10 | 60,
 ): { day: string; hhmm: string }[] {
-  const ahead = speed === 60 ? 2 : 1;
   const keys: { day: string; hhmm: string }[] = [];
-  let t = snapTo10s(ms);
   const seen = new Set<string>();
-  // Current chunk + N ahead
-  for (let i = 0; i <= ahead; i++) {
-    const key = chunkKeyFor(t + i * 5 * 60 * 1000);
+  const start = snapTo10s(ms);
+  const end = start + PREFETCH_AHEAD_MS;
+  // Walk 5-min chunk grid from current through the horizon (inclusive).
+  for (let t = start; t <= end; t += 5 * 60 * 1000) {
+    const key = chunkKeyFor(t);
     const id = `${key.day}/${key.hhmm}`;
     if (!seen.has(id)) {
       seen.add(id);
       keys.push(key);
     }
   }
+  // Ensure the chunk that contains `end` is included even if end lands mid-chunk.
+  const endKey = chunkKeyFor(end);
+  const endId = `${endKey.day}/${endKey.hhmm}`;
+  if (!seen.has(endId)) keys.push(endKey);
   return keys;
+}
+
+/**
+ * Decode every step in a chunk (f0 + each delta row) into vehicle snapshots.
+ * Used to build look-ahead prev/next fix timelines without re-walking f0 per frame.
+ */
+export function decodeChunkAllSteps(chunk: Chunk): DecodedStep[] {
+  const start = parseIsoMs(chunk.start);
+  const stepS = chunk.step_s || 10;
+  if (!Number.isFinite(start)) return [];
+
+  type Pos = { latE5: number; lonE5: number };
+  const pos = new Map<number, Pos>();
+
+  for (let i = 0; i < chunk.f0.length; i++) {
+    const row = chunk.f0[i];
+    if (row == null) continue;
+    pos.set(i, { latE5: row[0], lonE5: row[1] });
+  }
+
+  const steps: DecodedStep[] = [];
+  const maxK = chunk.d.length; // steps 0..d.length
+
+  const snapshot = (k: number): DecodedStep => {
+    const tsMs = start + k * stepS * 1000;
+    const vehicles: ReplayVehicle[] = [];
+    for (const [idx, p] of pos) {
+      const veh = chunk.veh[idx];
+      if (!veh) continue;
+      vehicles.push({
+        vehicle_id: veh[0],
+        line: lineFromRouteId(veh[1]),
+        lat: p.latE5 / 100_000,
+        lon: p.lonE5 / 100_000,
+      });
+    }
+    return { tsMs, tsIso: new Date(tsMs).toISOString(), vehicles };
+  };
+
+  steps.push(snapshot(0));
+  for (let s = 0; s < maxK; s++) {
+    const deltas: ChunkDelta[] = chunk.d[s] ?? [];
+    if (!isAllNullClears(deltas)) {
+      for (const row of deltas) applyDelta(pos, row);
+    }
+    steps.push(snapshot(s + 1));
+  }
+  return steps;
 }

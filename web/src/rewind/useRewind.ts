@@ -82,24 +82,27 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
   const mapRef = useRef(map);
   mapRef.current = map;
   speedRef.current = speed;
-  /** Next vehicle push places instantly (mode enter / day switch). */
-  const instantPlaceRef = useRef(false);
+  /** Day switch → map places by vehicle_id with no residual glide. */
   const lastDayRef = useRef<string | null>(null);
+  /** Throttle React/URL updates; map still gets every rAF sample. */
+  const lastUiPushRef = useRef(0);
+  const lastHonestyRef = useRef<string | null | undefined>(undefined);
+  const vehiclesRef = useRef<ReplayVehicle[]>([]);
+  const valueMsRef = useRef(0);
 
   const inReplay = clockT != null;
 
+  /**
+   * Player owns look-ahead lerp; always push slideMs 0 so the map does one
+   * setData/GPU update for all trams per frame (no catch-up tween).
+   */
   const pushVehicles = useEffectEvent((list: ReplayVehicle[], ms: number) => {
     const m = mapRef.current;
     if (!m) return;
     m.setDataMode('REPLAY');
     const ts = new Date(ms).toISOString();
     const day = pragueDay(ms);
-    if (lastDayRef.current != null && lastDayRef.current !== day) {
-      instantPlaceRef.current = true;
-    }
     lastDayRef.current = day;
-    const instant = instantPlaceRef.current;
-    instantPlaceRef.current = false;
     m.setVehicles(
       {
         mode: 'REPLAY',
@@ -114,7 +117,7 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
         })),
         flags: [],
       },
-      { slideMs: instant ? 0 : 10_000 / speedRef.current },
+      { slideMs: 0 },
     );
   });
 
@@ -124,6 +127,18 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
   });
 
   const applyFrame = useEffectEvent((frame: PlayerFrame) => {
+    vehiclesRef.current = frame.vehicles;
+    valueMsRef.current = frame.ms;
+    // Map every animation frame — continuous clock + look-ahead sample.
+    pushVehicles(frame.vehicles, frame.ms);
+
+    const now = performance.now();
+    const honestyChanged = frame.honesty !== lastHonestyRef.current;
+    const due = now - lastUiPushRef.current >= 100;
+    if (!honestyChanged && !due && playerRef.current?.isPlaying) return;
+
+    lastUiPushRef.current = now;
+    lastHonestyRef.current = frame.honesty;
     setValueMs(frame.ms);
     setHonesty(frame.honesty);
     setVehicles(frame.vehicles);
@@ -132,7 +147,6 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
       clock.set({ t: toCompactMark(frame.ms, true) });
       fromFrameRef.current = false;
     }
-    pushVehicles(frame.vehicles, frame.ms);
   });
 
   const goLive = useEffectEvent(() => {
@@ -143,7 +157,8 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
     setValueMs(0);
     setSelectedDay(null);
     lastDayRef.current = null;
-    instantPlaceRef.current = true;
+    vehiclesRef.current = [];
+    valueMsRef.current = 0;
     clock.clearReplay();
     mapRef.current?.setDataMode('LIVE');
   });
@@ -262,7 +277,6 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
       destroyPlayer();
       return;
     }
-    instantPlaceRef.current = true;
     const tNow = clock.get().t;
     const fromClock = tNow ? parseCompactT(tNow) : null;
     const startMs =
@@ -287,16 +301,16 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
 
   useEffect(() => {
     playerRef.current?.setSpeed(speed);
-    // Re-push so map slideMs / paint pick up the new speed immediately (play or pause).
-    if (map && inReplay && (vehicles.length > 0 || honesty != null)) {
-      pushVehicles(vehicles, valueMs);
+    // Speed re-anchors the continuous clock; re-push current sample immediately.
+    if (map && inReplay && (vehiclesRef.current.length > 0 || honesty != null)) {
+      pushVehicles(vehiclesRef.current, valueMsRef.current || valueMs);
     }
   }, [speed, map, inReplay]);
 
   // Map may finish init after the first seek — push the current frame once it exists.
   useEffect(() => {
     if (!map || !inReplay) return;
-    pushVehicles(vehicles, valueMs);
+    pushVehicles(vehiclesRef.current.length ? vehiclesRef.current : vehicles, valueMsRef.current || valueMs);
   }, [map, inReplay]);
 
   useEffect(() => {
@@ -314,7 +328,6 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
       if (skipped == null) return;
       ms = skipped;
     }
-    instantPlaceRef.current = true;
     setSelectedDay(day);
     // Clear jam so L9 drops card / Snowdrift / ring (addendum E).
     clock.set({ t: toCompactMark(snapTo5Min(ms)), jam: null });
@@ -400,7 +413,7 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
     setSpeedState(s);
     clock.set({ x: s });
     playerRef.current?.setSpeed(s);
-    if (inReplay) pushVehicles(vehicles, valueMs);
+    if (inReplay) pushVehicles(vehiclesRef.current, valueMsRef.current || valueMs);
   };
 
   const badge =

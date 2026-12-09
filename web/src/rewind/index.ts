@@ -31,11 +31,24 @@ export {
 
 export {
   chunkKeyFor,
+  decodeChunkAllSteps,
   decodeChunkAt,
   nextStepMs,
+  PREFETCH_AHEAD_MS,
   prefetchKeys,
   stepIndexAt,
 } from './chunk';
+
+export {
+  JUMP_DIST_M,
+  JUMP_GAP_MS,
+  haversineM,
+  ingestStepFixes,
+  prevFixIndex,
+  sampleAllAt,
+  sampleVehicleAt,
+} from './motion';
+export type { MotionFix } from './motion';
 
 export {
   findGapAt,
