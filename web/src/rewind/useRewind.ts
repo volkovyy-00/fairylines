@@ -1,0 +1,326 @@
+import { useEffect, useRef, useState, useEffectEvent } from 'react';
+
+import type { ClockApi } from './clock';
+import { asReplaySpeed } from './clock';
+import { dayStartMs } from './DayTrack';
+import { fetchAnomalies, fetchHistoryIndex, fetchIncident } from './fetch';
+import { honestyForMoment, isInsideGap, skipGapForward } from './gaps';
+import type { RewindMapApi } from './map-bridge';
+import { RewindPlayer, type PlayerFrame } from './player';
+import {
+  formatDayLabel,
+  formatHhMm,
+  parseCompactT,
+  parseIsoMs,
+  pragueDay,
+  snapTo10s,
+  snapTo5Min,
+  toCompactMark,
+} from './time';
+import type {
+  AnomalyDay,
+  AnomalyJam,
+  HistoryIndex,
+  ReplaySpeed,
+  ReplayVehicle,
+} from './types';
+
+export type UseRewindArgs = {
+  clock: ClockApi;
+  map: RewindMapApi | null;
+};
+
+export type UseRewindResult = {
+  index: HistoryIndex | null;
+  anomalies: AnomalyDay | null;
+  selectedDay: string | null;
+  valueMs: number;
+  playing: boolean;
+  speed: ReplaySpeed;
+  honesty: string | null;
+  vehicles: ReplayVehicle[];
+  badge: string | null;
+  error: string | null;
+  selectDay: (day: string) => void;
+  seek: (ms: number) => void;
+  seekCommit: (ms: number) => void;
+  openJam: (jam: AnomalyJam) => void;
+  togglePlay: () => void;
+  setSpeed: (speed: ReplaySpeed) => void;
+  backToLive: () => void;
+};
+
+/**
+ * Drives REPLAY from L1 clock + history/chunks. L9 mounts this with map + clock.
+ * Never writes event facts; gaps come from the API (kickoff 3.12).
+ */
+export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
+  const [index, setIndex] = useState<HistoryIndex | null>(null);
+  const [anomalies, setAnomalies] = useState<AnomalyDay | null>(null);
+  const [valueMs, setValueMs] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeedState] = useState<ReplaySpeed>(1);
+  const [honesty, setHonesty] = useState<string | null>(null);
+  const [vehicles, setVehicles] = useState<ReplayVehicle[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [clockT, setClockT] = useState<string | null>(null);
+
+  const playerRef = useRef<RewindPlayer | null>(null);
+  const draggingRef = useRef(false);
+  const speedRef = useRef<ReplaySpeed>(1);
+  const mapRef = useRef(map);
+  mapRef.current = map;
+  speedRef.current = speed;
+
+  const applyFrame = useEffectEvent((frame: PlayerFrame) => {
+    setValueMs(frame.ms);
+    setHonesty(frame.honesty);
+    setVehicles(frame.vehicles);
+    if (!draggingRef.current) {
+      clock.set({ t: toCompactMark(frame.ms, true) });
+    }
+    const m = mapRef.current;
+    if (m) {
+      m.setDataMode('REPLAY');
+      const ts = new Date(frame.ms).toISOString();
+      m.setVehicles(
+        {
+          mode: 'REPLAY',
+          ts,
+          vehicles: frame.vehicles.map((v) => ({
+            vehicle_id: v.vehicle_id,
+            line: v.line,
+            lat: v.lat,
+            lon: v.lon,
+            bearing: null,
+            state: 'MOVING',
+          })),
+          flags: [],
+        },
+        { slideMs: 10_000 / speedRef.current },
+      );
+    }
+  });
+
+  const goLive = useEffectEvent(() => {
+    setPlaying(false);
+    playerRef.current?.pause();
+    clock.clearReplay();
+    mapRef.current?.setDataMode('LIVE');
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchHistoryIndex()
+      .then((idx) => {
+        if (cancelled) return;
+        setIndex(idx);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'history index failed');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const apply = (t: string | null, x: ReplaySpeed) => {
+      setSpeedState(x);
+      setClockT(t);
+      if (t == null) {
+        setSelectedDay(null);
+        setPlaying(false);
+        playerRef.current?.pause();
+        return;
+      }
+      const ms = parseCompactT(t);
+      if (ms == null) {
+        clock.clearReplay();
+        return;
+      }
+      if (!index) {
+        setValueMs(ms);
+        setSelectedDay(pragueDay(ms));
+        return;
+      }
+      const first = parseIsoMs(index.first_ts);
+      const last = parseIsoMs(index.last_ts);
+      if (Number.isFinite(first) && Number.isFinite(last) && (ms < first || ms > last)) {
+        clock.clearReplay();
+        return;
+      }
+      let target = snapTo10s(ms);
+      if (isInsideGap(target, index.gaps)) {
+        const skipped = skipGapForward(target, index.gaps, index.last_ts);
+        if (skipped == null) {
+          clock.clearReplay();
+          return;
+        }
+        target = skipped;
+        clock.set({ t: toCompactMark(target, true) });
+      }
+      setSelectedDay(pragueDay(target));
+      setValueMs(target);
+      const h = honestyForMoment(target, index.first_ts, index.gaps);
+      setHonesty(h.text);
+    };
+
+    const state = clock.get();
+    apply(state.t, asReplaySpeed(state.x));
+    return clock.subscribe((s) => apply(s.t, asReplaySpeed(s.x)));
+  }, [clock, index]);
+
+  useEffect(() => {
+    if (!selectedDay) {
+      setAnomalies(null);
+      return;
+    }
+    let cancelled = false;
+    fetchAnomalies(selectedDay)
+      .then((a) => {
+        if (!cancelled) setAnomalies(a);
+      })
+      .catch(() => {
+        if (!cancelled) setAnomalies(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDay]);
+
+  useEffect(() => {
+    if (!index) return;
+    const startMs = valueMs || parseIsoMs(index.first_ts);
+    playerRef.current?.destroy();
+    const player = new RewindPlayer(startMs, {
+      firstTs: index.first_ts,
+      lastTs: index.last_ts,
+      gaps: index.gaps,
+      speed: speedRef.current,
+      onFrame: (f) => applyFrame(f),
+      onLiveEdge: () => goLive(),
+    });
+    playerRef.current = player;
+    void player.seek(startMs);
+    return () => {
+      player.destroy();
+      if (playerRef.current === player) playerRef.current = null;
+    };
+  }, [index]);
+
+  useEffect(() => {
+    playerRef.current?.setSpeed(speed);
+  }, [speed]);
+
+  useEffect(() => {
+    if (!index) return;
+    playerRef.current?.setGaps(index.gaps, index.first_ts, index.last_ts);
+  }, [index]);
+
+  const selectDay = (day: string) => {
+    if (!index) return;
+    const start = dayStartMs(day);
+    const first = parseIsoMs(index.first_ts);
+    let ms = Number.isFinite(first) && start < first ? first : start;
+    if (isInsideGap(ms, index.gaps)) {
+      const skipped = skipGapForward(ms, index.gaps, index.last_ts);
+      if (skipped == null) return;
+      ms = skipped;
+    }
+    setSelectedDay(day);
+    clock.set({ t: toCompactMark(snapTo5Min(ms)), jam: null });
+    void playerRef.current?.seek(ms);
+  };
+
+  const seek = (ms: number) => {
+    draggingRef.current = true;
+    setValueMs(ms);
+    setSelectedDay(pragueDay(ms));
+    if (index) {
+      const h = honestyForMoment(ms, index.first_ts, index.gaps);
+      setHonesty(h.text);
+      if (h.kind != null) setVehicles([]);
+    }
+  };
+
+  const seekCommit = (ms: number) => {
+    draggingRef.current = false;
+    if (!index) return;
+    let target = snapTo5Min(ms);
+    if (isInsideGap(target, index.gaps)) {
+      const skipped = skipGapForward(target, index.gaps, index.last_ts);
+      if (skipped == null) {
+        goLive();
+        return;
+      }
+      target = skipped;
+    }
+    setSelectedDay(pragueDay(target));
+    clock.set({ t: toCompactMark(target) });
+    void playerRef.current?.seek(target);
+  };
+
+  const openJam = (jam: AnomalyJam) => {
+    if (!index) return;
+    const detect = parseIsoMs(jam.t_detect);
+    if (!Number.isFinite(detect)) return;
+    let target = snapTo10s(detect);
+    if (isInsideGap(target, index.gaps)) {
+      const skipped = skipGapForward(target, index.gaps, index.last_ts);
+      if (skipped == null) return;
+      target = skipped;
+    }
+    clock.set({ t: toCompactMark(target, true), jam: jam.jam_id, x: speed });
+    void playerRef.current?.seek(target);
+    void fetchIncident(jam.jam_id).catch(() => {
+      /* L9 owns the card; seek is enough here */
+    });
+  };
+
+  const togglePlay = () => {
+    const p = playerRef.current;
+    if (!p) return;
+    if (playing) {
+      p.pause();
+      setPlaying(false);
+    } else {
+      p.play();
+      setPlaying(true);
+    }
+  };
+
+  const setSpeed = (s: ReplaySpeed) => {
+    setSpeedState(s);
+    clock.set({ x: s });
+    playerRef.current?.setSpeed(s);
+  };
+
+  const badge =
+    clockT != null && Number.isFinite(valueMs) && valueMs > 0
+      ? `REPLAY · ${formatDayLabel(valueMs)} ${formatHhMm(valueMs)} · ${speed}×`
+      : null;
+
+  return {
+    index,
+    anomalies,
+    selectedDay,
+    valueMs,
+    playing,
+    speed,
+    honesty,
+    vehicles,
+    badge,
+    error,
+    selectDay,
+    seek,
+    seekCommit,
+    openJam,
+    togglePlay,
+    setSpeed,
+    backToLive: goLive,
+  };
+}
