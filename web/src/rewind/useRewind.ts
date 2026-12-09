@@ -51,6 +51,8 @@ export type UseRewindResult = {
   seekCommit: (ms: number) => void;
   openJam: (jam: AnomalyJam) => void;
   togglePlay: () => void;
+  /** Start playback if paused (Demo preset / deep link). */
+  play: () => void;
   setSpeed: (speed: ReplaySpeed) => void;
   backToLive: () => void;
 };
@@ -386,6 +388,13 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
     }
   };
 
+  const play = () => {
+    const p = playerRef.current;
+    if (!p || playing) return;
+    p.play();
+    setPlaying(true);
+  };
+
   const setSpeed = (s: ReplaySpeed) => {
     speedRef.current = s;
     setSpeedState(s);
@@ -415,6 +424,7 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
     seekCommit,
     openJam,
     togglePlay,
+    play,
     setSpeed,
     backToLive: goLive,
   };

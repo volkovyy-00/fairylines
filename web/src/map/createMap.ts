@@ -410,7 +410,7 @@ export function createMap(
       // Mode/day switch (slideMs≤0) or reduced-motion: place instantly — no map-wide tween.
       const forceInstant =
         modeChanged || slideOff || reducedMotion || o.slideMs <= 0;
-      const baseDur = forceInstant ? 0 : o.slideMs;
+      const baseDur = forceInstant ? 0 : Math.max(0, o.slideMs);
       const next = new Map<string, SlideState>();
       const stalledIds = new Set(
         lastJams.filter((j) => j.state !== 'cleared').flatMap((j) => j.member_ids),
@@ -470,7 +470,8 @@ export function createMap(
       };
       setSourceData(map, SRC.flags, flagFc);
       paintVehicles();
-      if (!paused) startSlideLoop();
+      // RAF glide between consecutive fixes (LIVE 10s / REPLAY 10s÷speed).
+      if (!paused && !slideOff) startSlideLoop();
     });
   }
 
@@ -502,20 +503,26 @@ export function createMap(
     setSourceData(map, SRC.stalled, { type: 'FeatureCollection', features: stalled });
   }
 
+  /** Per-frame interpolate by vehicle_id until every slide reaches its next fix. */
   function startSlideLoop(): void {
     cancelAnimationFrame(slideRaf);
     const tick = () => {
-      if (destroyed || paused || !map) return;
+      if (destroyed || paused || !map || slideOff) {
+        slideRaf = 0;
+        return;
+      }
       paintVehicles();
-      let any = false;
       const now = performance.now();
+      let any = false;
       for (const s of slides.values()) {
         if (s.dur > 0 && now - s.t0 < s.dur) {
           any = true;
           break;
         }
       }
+      // Keep RAF only while gliding — ~350 trams stay smooth on phone.
       if (any) slideRaf = requestAnimationFrame(tick);
+      else slideRaf = 0;
     };
     slideRaf = requestAnimationFrame(tick);
   }
@@ -579,12 +586,20 @@ export function createMap(
       const bulbFeats: Feature[] = [];
       for (const j of jams) {
         if (j.state === 'cleared') continue;
+        // Clearing jams fade out (showcase); open/clearing still draw.
+        const fade = j.state === 'clearing' ? 1 : 0;
         const edge = edgeById.get(j.edge);
         if (edge && edge.geom.length >= 2) {
           lineFeats.push({
             type: 'Feature',
             id: j.jam_id,
-            properties: { id: j.jam_id, jam_id: j.jam_id, kind: 'jam', edge: j.edge },
+            properties: {
+              id: j.jam_id,
+              jam_id: j.jam_id,
+              kind: 'jam',
+              edge: j.edge,
+              fade,
+            },
             geometry: { type: 'LineString', coordinates: geomToLineString(edge.geom) },
           });
           // jam bulbs: stops + fillers on this edge
@@ -599,6 +614,7 @@ export function createMap(
                   kind: 'jam',
                   stop: 1,
                   out: 0,
+                  fade,
                 },
                 geometry: { type: 'Point', coordinates: toLngLat(b.lat, b.lon) },
               });
@@ -618,6 +634,7 @@ export function createMap(
                 kind: 'jam',
                 stop: 0,
                 out,
+                fade,
               },
               geometry: { type: 'Point', coordinates: toLngLat(f.lat, f.lon) },
             });
@@ -633,6 +650,7 @@ export function createMap(
               kind: 'jam',
               stop: 1,
               out: 0,
+              fade,
               area_name: j.area_name,
             },
             geometry: { type: 'Point', coordinates: toLngLat(j.lat, j.lon) },
@@ -642,6 +660,17 @@ export function createMap(
       setSourceData(map, SRC.jamLines, { type: 'FeatureCollection', features: lineFeats });
       setSourceData(map, SRC.jamBulbs, { type: 'FeatureCollection', features: bulbFeats });
       if (!reducedMotion && !pulseOff) startJamPulse();
+      // Re-colour stalled trams when jam membership changes (REPLAY open set).
+      if (slides.size > 0) {
+        const stalledIds = new Set(
+          jams.filter((x) => x.state !== 'cleared').flatMap((x) => x.member_ids),
+        );
+        for (const s of slides.values()) {
+          if (stalledIds.has(s.id)) s.state = 'STALLED';
+          else if (s.state === 'STALLED') s.state = 'MOVING';
+        }
+        paintVehicles();
+      }
     });
   }
 
@@ -899,10 +928,20 @@ export function createMap(
 
   function setJamOpacity(o: number): void {
     if (!map) return;
-    if (map.getLayer('fl-jam-glow')) map.setPaintProperty('fl-jam-glow', 'line-opacity', o * 0.62);
-    if (map.getLayer('fl-jam-wire')) map.setPaintProperty('fl-jam-wire', 'line-opacity', o);
-    if (map.getLayer('fl-jam-bulb')) map.setPaintProperty('fl-jam-bulb', 'circle-opacity', o);
-    if (map.getLayer('fl-jam-halo')) map.setPaintProperty('fl-jam-halo', 'circle-opacity', o * 0.75);
+    // fade=1 → clearing jam (showcase): hold at ~25% while PhoneApp times it out.
+    const fadeMul: unknown = [
+      'case',
+      ['==', ['to-number', ['get', 'fade']], 1],
+      0.25,
+      1,
+    ];
+    const lineOp: unknown = ['*', o, fadeMul];
+    const glowOp: unknown = ['*', o * 0.62, fadeMul];
+    const haloOp: unknown = ['*', o * 0.75, fadeMul];
+    if (map.getLayer('fl-jam-glow')) map.setPaintProperty('fl-jam-glow', 'line-opacity', glowOp as never);
+    if (map.getLayer('fl-jam-wire')) map.setPaintProperty('fl-jam-wire', 'line-opacity', lineOp as never);
+    if (map.getLayer('fl-jam-bulb')) map.setPaintProperty('fl-jam-bulb', 'circle-opacity', lineOp as never);
+    if (map.getLayer('fl-jam-halo')) map.setPaintProperty('fl-jam-halo', 'circle-opacity', haloOp as never);
   }
 
   /** Pulse only the featured blown bulb + its label; other blown bulbs stay steady. */
