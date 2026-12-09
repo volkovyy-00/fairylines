@@ -470,8 +470,9 @@ export function createMap(
       };
       setSourceData(map, SRC.flags, flagFc);
       paintVehicles();
-      // RAF glide between consecutive fixes (LIVE 10s / REPLAY 10s÷speed).
-      if (!paused && !slideOff) startSlideLoop();
+      // RAF glide only while slides have duration. REPLAY look-ahead pushes
+      // slideMs 0 every frame (one setData above) — do not double-paint.
+      if (!paused && !slideOff && baseDur > 0) startSlideLoop();
     });
   }
 

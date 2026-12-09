@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeChunkAt } from './chunk';
+import { decodeChunkAllSteps, decodeChunkAt, prefetchKeys } from './chunk';
 import type { Chunk } from './types';
 
 /** Minimal chunk shaped like lake-built files: mass null at d[0], then absolute re-seeds. */
@@ -76,5 +76,21 @@ describe('decodeChunkAt', () => {
     const v0 = out.vehicles.find((v) => v.vehicle_id === 'service-0-1');
     expect(v0?.lat).toBeCloseTo(50.0812, 5);
     expect(v0?.lon).toBeCloseTo(14.4013, 5);
+  });
+
+  it('decodeChunkAllSteps returns f0 plus each delta step', () => {
+    const c = buggyChunk();
+    const steps = decodeChunkAllSteps(c);
+    // f0 + d.length steps
+    expect(steps).toHaveLength(c.d.length + 1);
+    expect(steps[0]?.vehicles).toHaveLength(3);
+    expect(steps[0]?.tsMs).toBe(Date.parse(c.start));
+  });
+
+  it('prefetchKeys includes current and ~2 min ahead', () => {
+    const ms = Date.parse('2026-12-02T09:53:20+01:00');
+    const keys = prefetchKeys(ms, 60);
+    expect(keys.some((k) => k.hhmm === '0950' || k.hhmm === '0955')).toBe(true);
+    expect(keys.length).toBeGreaterThanOrEqual(2);
   });
 });
