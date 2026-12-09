@@ -1,0 +1,76 @@
+import { blockedMin } from '../format';
+import type { LiveJam } from '../types';
+
+export function Hero(props: {
+  jam: LiveJam | null;
+  /** live body ts for open jam blocked_min */
+  liveTs: string | null;
+  tramsNow: number | null;
+  openCount: number;
+}) {
+  const { jam, liveTs, tramsNow, openCount } = props;
+
+  if (!jam || jam.state === 'CLEARED') {
+    return (
+      <div className="fl-hero-row">
+        <div>
+          <p className="fl-status-line">No tram jam right now</p>
+        </div>
+        {tramsNow != null ? (
+          <div className="fl-hero-num-wrap">
+            <div className="fl-hero-num">{tramsNow}</div>
+            <div className="fl-muted">trams live</div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const end = jam.t_clear ?? liveTs ?? jam.t_detect;
+  const blocked = blockedMin(jam.t_start, end);
+  const status =
+    openCount === 1 ? '1 tram jam right now' : `${openCount} tram jams right now`;
+
+  return (
+    <div className="fl-hero">
+      <p className="fl-status-line">{status}</p>
+      <div className="fl-hero-row">
+        <div>
+          <h2 className="fl-headline">
+            {jam.from_name} → {jam.to_name}
+          </h2>
+          <p className="fl-badge-line">
+            {jam.lines.map((l) => (
+              <span key={l} className="fl-line-chip">
+                {l}
+              </span>
+            ))}
+            <span>
+              · {blocked} min blocked · {jam.severity}
+            </span>
+          </p>
+        </div>
+        <div className="fl-hero-num-wrap">
+          <div className="fl-hero-num">{jam.n_queued}</div>
+          <div className="fl-muted">trams queued</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function OtherJamRow(props: {
+  jam: LiveJam;
+  onSelect: (jamId: string) => void;
+}) {
+  const { jam, onSelect } = props;
+  return (
+    <button
+      type="button"
+      className="fl-jam-row"
+      onClick={() => onSelect(jam.jam_id)}
+    >
+      {jam.from_name} → {jam.to_name}
+    </button>
+  );
+}
