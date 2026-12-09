@@ -164,6 +164,28 @@ export function toCompactMark(d: Date): string {
   return `${p.y}${pad2(p.mo + 1)}${pad2(p.day)}T${pad2(p.h)}${pad2(p.mi)}`;
 }
 
+/**
+ * Label parts from a compact URL `t` or an ISO timestamp.
+ * Compact marks are Prague wall time already — never reinterpret as UTC "today".
+ */
+export function fmtReplayMark(
+  markOrIso: string,
+): { day: string; hm: string } | null {
+  const compact = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?$/.exec(markOrIso);
+  if (compact) {
+    const mo = Number(compact[2]) - 1;
+    if (mo < 0 || mo > 11) return null;
+    return {
+      day: `${Number(compact[3])} ${MONTHS[mo]}`,
+      hm: `${compact[4]}:${compact[5]}`,
+    };
+  }
+  if (!markOrIso.includes('T') || markOrIso.length < 10) return null;
+  const d = parseTs(markOrIso);
+  if (Number.isNaN(d.getTime())) return null;
+  return { day: fmtDMon(d), hm: fmtHm(d) };
+}
+
 export function isOpenJam(state: string): boolean {
   return state !== 'CLEARED';
 }

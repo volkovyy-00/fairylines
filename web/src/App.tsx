@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import { createMap } from "./map/stub";
 import { PhoneApp, PhoneErrorBoundary } from "./phone";
@@ -16,7 +16,19 @@ export type AppSlots = {
   panels?: ReactNode;
 };
 
+/** Quiet favicon.ico spam on every history.replaceState during playback. */
+function useQuietFavicon() {
+  useEffect(() => {
+    if (document.querySelector('link[rel="icon"]')) return;
+    const link = document.createElement("link");
+    link.rel = "icon";
+    link.href = "data:,";
+    document.head.appendChild(link);
+  }, []);
+}
+
 export function App({ panels }: AppSlots = {}) {
+  useQuietFavicon();
   return (
     <div className="app">
       <PhoneErrorBoundary createMap={createMap}>

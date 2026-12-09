@@ -11,7 +11,7 @@ import {
   useState,
 } from 'react';
 import { DEMO_STOP } from '../config';
-import type { ClockState } from '../data/clock';
+import { appMode, type ClockState } from '../data/clock';
 import {
   pageClock,
   RewinderFull,
@@ -118,8 +118,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const [ageS, setAgeS] = useState(0);
   const [nowTick, setNowTick] = useState(0);
 
-  const replay = clockState.t != null;
-  const blocking = clockState.block != null;
+  const mode = appMode(clockState);
+  const replay = mode === 'REPLAY';
+  const blocking = mode === 'WHAT-IF';
   const tallHalf = blocking || replay;
 
   useEffect(() => {
@@ -263,15 +264,26 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   }, [history]);
 
   useEffect(() => {
-    if (!incidents) return;
     if (clockState.jam) {
       setSelectedId(clockState.jam);
       return;
     }
+    // Day switch / clear jam in REPLAY: drop card, Snowdrift, ring (addendum E).
+    if (replay) {
+      setSelectedId(null);
+      setJamFile(null);
+      setOwnerFile(null);
+      const map = mapRef.current;
+      map?.setSnowdrift(null);
+      map?.setSelection(null);
+      map?.setJams([]);
+      return;
+    }
+    if (!incidents) return;
     if (selectedId) return;
-    const hero = incidents.jams.find((j) => isOpenJam(j.state));
-    if (hero) setSelectedId(hero.jam_id);
-  }, [incidents, clockState.jam, selectedId]);
+    const open = incidents.jams.find((j) => isOpenJam(j.state));
+    if (open) setSelectedId(open.jam_id);
+  }, [incidents, clockState.jam, selectedId, replay]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -453,6 +465,36 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     incidents?.jams.find((j) => j.jam_id === selectedId) ?? hero;
   const otherOpen = openJams.filter((j) => j.jam_id !== (selectedLive?.jam_id ?? ''));
 
+  /** REPLAY hero from jam file — OBSERVED stuck count, never live empty copy. */
+  const replayHeroJam = useMemo((): LiveJam | null => {
+    if (!replay || !jamFile) return null;
+    const obs = jamFile.observed.at(-1);
+    return {
+      jam_id: jamFile.jam_id,
+      state: jamFile.t_clear ? 'CLEARED' : 'INCIDENT',
+      edge: jamFile.jam_key,
+      from_name: jamFile.from_name,
+      to_name: jamFile.to_name,
+      area_name: jamFile.area?.name ?? jamFile.from_name,
+      lat: jamFile.lat,
+      lon: jamFile.lon,
+      t_start: jamFile.t_start,
+      t_detect: jamFile.t_detect,
+      t_clear: jamFile.t_clear,
+      n_queued: obs?.n_queued ?? jamFile.area?.trams_n ?? 0,
+      lines: obs?.lines?.length
+        ? obs.lines
+        : (jamFile.area?.lines ?? []),
+      severity: jamFile.severity.level,
+      severity_score: jamFile.severity.score,
+      part_of: jamFile.part_of,
+      members: obs?.vehicles ?? [],
+      kind: jamFile.kind,
+      mode: jamFile.mode,
+      incident_id: jamFile.betterstack?.incident_id ?? null,
+    };
+  }, [replay, jamFile]);
+
   const tramsNow = useMemo(() => {
     if (replay) return rewind.vehicles.length;
     if (!live) return null;
@@ -460,14 +502,39 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   }, [live, replay, rewind.vehicles]);
 
   const tramLabel = useMemo(() => {
-    if (!replay || !(rewind.valueMs > 0)) return null;
-    return `trams at ${fmtHm(new Date(rewind.valueMs).toISOString())}`;
-  }, [replay, rewind.valueMs]);
+    if (!replay) return null;
+    if (rewind.valueMs > 0) {
+      return `trams at ${fmtHm(new Date(rewind.valueMs).toISOString())}`;
+    }
+    if (clockState.t) {
+      const hm = clockState.t.slice(9, 13);
+      if (hm.length === 4) return `trams at ${hm.slice(0, 2)}:${hm.slice(2)}`;
+    }
+    return null;
+  }, [replay, rewind.valueMs, clockState.t]);
 
-  const replayTsIso = useMemo(() => {
-    if (!replay || !(rewind.valueMs > 0)) return null;
-    return new Date(rewind.valueMs).toISOString();
-  }, [replay, rewind.valueMs]);
+  /** Replayed clock only — never live feed `ts` / wall-clock today. */
+  const replayTs = useMemo(() => {
+    if (!replay) return null;
+    if (rewind.valueMs > 0) return new Date(rewind.valueMs).toISOString();
+    return clockState.t;
+  }, [replay, rewind.valueMs, clockState.t]);
+
+  const backToLive = useCallback(() => {
+    rewind.backToLive();
+    setSelectedId(null);
+    setJamFile(null);
+    setOwnerFile(null);
+    setClosure(null);
+    setSliderMin(0);
+    setHeight('peek');
+    const map = mapRef.current;
+    if (!map) return;
+    map.setBlock(null);
+    map.setSnowdrift(null);
+    map.setSelection(null);
+    map.setDataMode('LIVE');
+  }, [rewind]);
 
   const pinnedPreset =
     presets.find((p) => p.id === PINNED_PRESET_ID) ?? presets[0] ?? null;
@@ -527,9 +594,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     <div className="fl-phone">
       <div className="slot-hud" data-slot="hud">
         <StatusBadge
-          mode={replay ? 'REPLAY' : 'LIVE'}
+          mode={mode}
           ageS={ageS}
-          replayTs={replayTsIso}
+          replayTs={replayTs}
           speed={speedOf(clockState)}
           modelled={showModelled}
         />
@@ -556,10 +623,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
               onBlockMin={(m) => setClock({ min: m })}
               onSlider={setSliderMin}
               onClear={() => {
-                setClock({ block: null, min: null });
-                setClosure(null);
-                mapRef.current?.setBlock(null);
-                mapRef.current?.setSnowdrift(null);
+                backToLive();
               }}
             />
           ) : (
@@ -568,7 +632,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 <button
                   type="button"
                   className="fl-jam-row"
-                  onClick={() => rewind.backToLive()}
+                  onClick={backToLive}
                 >
                   Back to live
                 </button>
@@ -577,7 +641,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
               <Hero
                 jam={
                   replay
-                    ? null
+                    ? replayHeroJam
                     : selectedLive && isOpenJam(selectedLive.state)
                       ? selectedLive
                       : hero
@@ -586,6 +650,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 tramsNow={replay || openJams.length === 0 ? tramsNow : null}
                 openCount={replay ? 0 : openJams.length}
                 tramLabel={tramLabel}
+                observed={Boolean(replay && replayHeroJam)}
               />
 
               {!replay &&

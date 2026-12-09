@@ -112,6 +112,9 @@
 .fl-replay {
   color: var(--lavender);
 }
+.fl-whatif {
+  color: var(--ice);
+}
 
 .fl-chip-modelled {
   display: inline-flex;
