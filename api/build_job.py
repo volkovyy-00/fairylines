@@ -6,7 +6,6 @@ import logging
 import multiprocessing as mp
 import os
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from api import config
@@ -22,15 +21,23 @@ from api.timeutil import PRAGUE, prague_today
 log = logging.getLogger("api.build")
 
 _proc: mp.Process | None = None
+_was_alive: bool = False
 
 
 def build_is_running() -> bool:
-    global _proc
+    global _proc, _was_alive
     if _proc is not None and _proc.is_alive():
+        _was_alive = True
         return True
     if _proc is not None and not _proc.is_alive():
         _proc = None
         STORE.set_build_alive(False)
+        if _was_alive:
+            _was_alive = False
+            try:
+                reload_derived_into_store()
+            except Exception:
+                log.exception("reload after build exit failed")
     return False
 
 
@@ -39,7 +46,7 @@ def start_build() -> tuple[int, dict[str, str] | None]:
     Start background build. Returns (status_code, error_body_or_None).
     202 -> accepted; 409 -> already running.
     """
-    global _proc
+    global _proc, _was_alive
     if build_is_running():
         return 409, {
             "error": "build_running",
@@ -53,6 +60,7 @@ def start_build() -> tuple[int, dict[str, str] | None]:
     ctx = mp.get_context("spawn")
     _proc = ctx.Process(target=_build_worker, name="fairylines-build", daemon=True)
     STORE.set_build_alive(True)
+    _was_alive = True
     _proc.start()
     return 202, None
 

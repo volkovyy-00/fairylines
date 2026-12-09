@@ -222,20 +222,15 @@ def _compute_closure(
 ) -> bytes | None:
     try:
         import sim
-        from sim import pool as sim_pool  # type: ignore[attr-defined]
+        from sim import pool as sim_pool
     except Exception:
-        # Engine not ready: return a minimal honest failure as busy/not_ready
         log.warning("sim.closure unavailable")
         return None
 
-    pool = getattr(sim, "POOL", None) or getattr(sim_pool, "POOL", None)
+    pool = getattr(sim_pool, "POOL", None)
     if pool is None:
-        # Direct call when pool not yet created
-        try:
-            return sim.closure_gz(t, target, minutes, delays)
-        except Exception:
-            log.exception("closure_gz failed")
-            return None
+        # Pool not ready (graph still building): honest busy
+        return None
 
     fut = pool.submit_visitor(sim.closure_gz, t, target, minutes, delays)
     if fut is None:
