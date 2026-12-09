@@ -4,6 +4,7 @@ import './phone.css';
 
 export { PhoneApp } from './PhoneApp';
 export type { PhoneAppProps } from './PhoneApp';
+export { PhoneErrorBoundary } from './ErrorBoundary';
 export type { CreateMap, MapApi } from './mapTypes';
 export { PINNED_PRESET_ID, WEBGL2_FALLBACK } from './types';
 export {

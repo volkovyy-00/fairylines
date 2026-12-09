@@ -57,6 +57,23 @@
   line-height: 1.35;
 }
 
+/* Soft note when PhoneErrorBoundary catches a render crash; map stays up. */
+.fl-hiccup {
+  position: absolute;
+  top: var(--s-4);
+  left: 50%;
+  z-index: var(--z-hud);
+  margin: 0;
+  transform: translateX(-50%);
+  padding: var(--s-2) var(--s-4);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
 .fl-map {
   position: absolute;
   inset: 0;
