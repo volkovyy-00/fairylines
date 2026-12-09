@@ -15,6 +15,7 @@ export const SRC = {
   stops: 'fl-stops',
   jamLines: 'fl-jam-lines',
   jamBulbs: 'fl-jam-bulbs',
+  blownBulbs: 'fl-blown-bulbs',
   snow: 'fl-snow',
   queue: 'fl-queue',
   deadLines: 'fl-dead-lines',
@@ -27,6 +28,35 @@ export const SRC = {
   snowLabels: 'fl-snow-labels',
 } as const;
 
+/** Red/white blown bulb radius: scales with jam count; featured is larger. */
+function blownRadiusExpr(): unknown {
+  const byCount = (base: number) => [
+    '*',
+    base,
+    [
+      'case',
+      ['==', ['get', 'featured'], 1],
+      2.35,
+      [
+        'min',
+        2.2,
+        ['+', 0.85, ['*', 0.35, ['max', 1, ['to-number', ['get', 'count']]]]],
+      ],
+    ],
+  ];
+  return [
+    'interpolate',
+    ['exponential', 1.6],
+    ['zoom'],
+    10,
+    byCount(2.8),
+    13,
+    byCount(4.2),
+    16,
+    byCount(8.4),
+  ];
+}
+
 /** Layer order (DESIGN.md): wire → jam → fillers → stops → snow → jam bulbs → queue → dead → trams → select → markets. */
 export function addFairySourcesAndLayers(map: MlMap): void {
   const add = (id: string, data: FeatureCollection = emptyFc()) => {
@@ -38,6 +68,7 @@ export function addFairySourcesAndLayers(map: MlMap): void {
   add(SRC.stops);
   add(SRC.snow);
   add(SRC.jamBulbs);
+  add(SRC.blownBulbs);
   add(SRC.queue);
   add(SRC.deadLines);
   add(SRC.deadBulbs);
@@ -91,6 +122,64 @@ export function addFairySourcesAndLayers(map: MlMap): void {
   L('fl-jam-bulb', SRC.jamBulbs, 'circle', paint('jamBulb'), {
     filter: ['==', ['get', 'kind'], 'jam'],
   });
+  // LIVE history: red/white blown bulbs (size = segment jam count).
+  L('fl-blown-halo', SRC.blownBulbs, 'circle', {
+    'circle-radius': [
+      'interpolate',
+      ['exponential', 1.6],
+      ['zoom'],
+      10,
+      ['*', 6, ['min', 2.2, ['+', 0.8, ['*', 0.3, ['get', 'count']]]]],
+      13,
+      ['*', 9, ['min', 2.2, ['+', 0.8, ['*', 0.3, ['get', 'count']]]]],
+      16,
+      ['*', 16, ['min', 2.2, ['+', 0.8, ['*', 0.3, ['get', 'count']]]]],
+    ],
+    'circle-color': '#FF2740',
+    'circle-opacity': 0.28,
+    'circle-blur': 0.85,
+  });
+  L('fl-blown-bulb', SRC.blownBulbs, 'circle', {
+    'circle-radius': blownRadiusExpr(),
+    'circle-color': '#FFFFFF',
+    'circle-stroke-color': '#FF2740',
+    'circle-stroke-width': [
+      'interpolate',
+      ['exponential', 1.6],
+      ['zoom'],
+      10,
+      1.4,
+      13,
+      2,
+      16,
+      3.2,
+    ],
+    'circle-opacity': 1,
+  });
+  L(
+    'fl-blown-label',
+    SRC.blownBulbs,
+    'symbol',
+    {
+      'text-color': '#FFD0D6',
+      'text-halo-color': '#030408',
+      'text-halo-width': 1.6,
+      'text-opacity': 1,
+    },
+    {
+      filter: ['==', ['to-number', ['get', 'featured']], 1],
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-size': 13,
+        'text-font': ['Noto Sans Regular'],
+        'text-offset': [1.4, 0],
+        'text-anchor': 'left',
+        'text-max-width': 28,
+        'text-allow-overlap': true,
+        'text-ignore-placement': true,
+      },
+    },
+  );
   L('fl-queue', SRC.queue, 'line', paint('queue'));
   L('fl-dead-under', SRC.deadLines, 'line', paint('cableSeveredUnder'));
   L('fl-dead-dash', SRC.deadLines, 'line', paint('cableSevered'));

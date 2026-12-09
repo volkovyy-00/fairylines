@@ -48,6 +48,18 @@ export type BlockTarget =
   | { kind: 'stop_area'; key: string };
 export type Selection = { kind: 'jam'; id: string } | { kind: 'stop'; id: string } | null;
 
+/** LIVE history bulbs: one per segment that jammed recently (size = count). */
+export interface BlownBulbMark {
+  jam_id: string;
+  edge: string;
+  count: number;
+  featured?: boolean;
+  label?: string | null;
+  /** Optional placement when edge is missing from today's topology. */
+  lat?: number;
+  lon?: number;
+}
+
 export interface MapEvents {
   ready: undefined;
   unavailable: { reason: string };
@@ -74,6 +86,8 @@ export interface MapApi {
   topology(): Topology | null;
   setVehicles(frame: VehicleFrame, opts: { slideMs: number }): void;
   setJams(jams: MapJam[]): void;
+  /** LIVE: last-N-days blown bulbs on segments; [] clears. Hidden in REPLAY by caller. */
+  setBlownBulbs(marks: BlownBulbMark[]): void;
   setSnowdrift(input: SnowdriftInput | null): void;
   setBlock(target: BlockTarget | null): void;
   setSelection(sel: Selection): void;

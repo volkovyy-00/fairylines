@@ -6,6 +6,7 @@ export type {
   MapMode,
   MapEvents,
   MapJam,
+  BlownBulbMark,
   MapVehicle,
   VehicleFrame,
   SnowdriftInput,
