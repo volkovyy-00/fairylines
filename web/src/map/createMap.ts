@@ -34,7 +34,7 @@ import {
   stopsFC,
   wiresFC,
 } from './layers';
-import { buildBasemapStyle } from './style';
+import { buildBasemapStyle, paint } from './style';
 import { tokens } from './tokens';
 import type { FillerBulb, FullTopology, StopBulb, TopoEdge } from './types';
 import { toPublicTopology } from './types';
@@ -79,6 +79,18 @@ type SlideState = {
 const TAP_STOP = (presets as { tapStopPx?: number }).tapStopPx ?? 20;
 const TAP_CABLE = (presets as { tapCablePx?: number }).tapCablePx ?? 10;
 const FIT_MS = 700;
+/** WHAT-IF freeze: keep trams readable, clearly dimmed vs live sparks. */
+const TRAM_DIM = 0.4;
+
+const TRAM_OPACITY_LAYERS: { id: string; preset: string; prop: string }[] = [
+  { id: 'fl-tram-halo', preset: 'tramHalo', prop: 'circle-opacity' },
+  { id: 'fl-tram', preset: 'tram', prop: 'circle-opacity' },
+  { id: 'fl-tram-standing', preset: 'vehicleStanding', prop: 'circle-opacity' },
+  { id: 'fl-tram-nosignal', preset: 'vehicleNoSignal', prop: 'circle-opacity' },
+  { id: 'fl-stalled-halo', preset: 'vehicleStalledHalo', prop: 'circle-opacity' },
+  { id: 'fl-stalled', preset: 'vehicleStalled', prop: 'circle-opacity' },
+  { id: 'fl-tram-flag', preset: 'tramFlag', prop: 'circle-opacity' },
+];
 
 export function createMap(
   container: HTMLElement,
@@ -694,6 +706,28 @@ export function createMap(
     if (map.getLayer('fl-jam-halo')) map.setPaintProperty('fl-jam-halo', 'circle-opacity', o * 0.75);
   }
 
+  function applyTramDim(on: boolean): void {
+    if (!map) return;
+    for (const layer of TRAM_OPACITY_LAYERS) {
+      if (!map.getLayer(layer.id)) continue;
+      const prop = layer.prop as 'circle-opacity';
+      if (on) {
+        map.setPaintProperty(layer.id, prop, TRAM_DIM);
+      } else {
+        const base = paint(layer.preset)[layer.prop];
+        map.setPaintProperty(
+          layer.id,
+          prop,
+          (base !== undefined ? base : 1) as never,
+        );
+      }
+    }
+  }
+
+  function setTramDim(on: boolean): void {
+    runOrQueue(() => applyTramDim(on));
+  }
+
   function startFpsWatch(): void {
     cancelAnimationFrame(fpsRaf);
     let frames = 0;
@@ -758,6 +792,7 @@ export function createMap(
     setSnowdrift,
     setBlock,
     setSelection,
+    setTramDim,
     setDataMode: (mode) => {
       dataMode = mode;
       runOrQueue(() => {
