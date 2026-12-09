@@ -45,6 +45,8 @@ import {
   shortBlockBar,
   spacedAlong,
 } from './queueDraw';
+import { snapTramsEnabled } from './snapFlag';
+import { SNAP_HIDE_M, buildTrackSnapIndex, type TrackSnapIndex } from './snapIndex';
 import { buildBasemapStyle, paint } from './style';
 import { tokens } from './tokens';
 import type { FillerBulb, FullTopology, StopBulb, TopoEdge } from './types';
@@ -133,6 +135,8 @@ export function createMap(
   let bulbs: StopBulb[] = [];
   let fillers: FillerBulb[] = [];
   let edgeById = new Map<string, TopoEdge>();
+  /** Snap GPS fixes onto tram wires; null until topology loads. */
+  let trackSnap: TrackSnapIndex | null = null;
   let dataMode: DataMode = 'LIVE';
   let reducedMotion = false;
   let paused = false;
@@ -244,6 +248,9 @@ export function createMap(
       if (!map || destroyed) return;
       publicTopo = toPublicTopology(body);
       edgeById = new Map(body.edges.map((e) => [e.id, e]));
+      trackSnap = buildTrackSnapIndex(
+        body.edges.map((e) => e.geom).filter((g) => g.length >= 2),
+      );
       bulbs = buildStopBulbs(body);
       fillers = buildFillers(body, bulbs);
       setSourceData(map, SRC.wires, wiresFC(body.edges));
@@ -400,6 +407,15 @@ export function createMap(
     return new Promise((r) => setTimeout(r, ms));
   }
 
+  /** Snap onto tram wires; null → hide (depot/garage > SNAP_HIDE_M). */
+  function snapVehicle(lat: number, lon: number): { lat: number; lon: number } | null {
+    // Kill switch: ?snap=0 or SNAP_TRAMS_DEFAULT=false → pass GPS through.
+    if (!snapTramsEnabled()) return { lat, lon };
+    if (!trackSnap) return { lat, lon };
+    const hit = trackSnap.snap(lat, lon, SNAP_HIDE_M);
+    return hit ? { lat: hit.lat, lon: hit.lon } : null;
+  }
+
   function setVehicles(frame: VehicleFrame, o: { slideMs: number }): void {
     runOrQueue(() => {
       if (!map) return;
@@ -417,16 +433,20 @@ export function createMap(
       );
 
       for (const v of frame.vehicles) {
+        const snapped = snapVehicle(v.lat, v.lon);
+        // Off-network (depot/garage): drop the dot entirely.
+        if (!snapped) continue;
+
         let state = v.state;
         if (stalledIds.has(v.vehicle_id)) state = 'STALLED';
         // Replay has no bearing and no standing heuristic — always draw as MOVING dots.
         if (frame.mode === 'REPLAY' && state !== 'STALLED') state = 'MOVING';
 
         const prev = slides.get(v.vehicle_id);
-        const fromLat = prev ? interp(prev).lat : v.lat;
-        const fromLon = prev ? interp(prev).lon : v.lon;
+        const fromLat = prev ? interp(prev).lat : snapped.lat;
+        const fromLon = prev ? interp(prev).lon : snapped.lon;
         const movedM = prev
-          ? haversineM(fromLat, fromLon, v.lat, v.lon)
+          ? haversineM(fromLat, fromLon, snapped.lat, snapped.lon)
           : 0;
         // Match by vehicle_id; jump when new, mode-switched, or moved >300 m.
         const jump = !prev || forceInstant || movedM > TRAM_JUMP_M;
@@ -434,10 +454,10 @@ export function createMap(
         next.set(v.vehicle_id, {
           id: v.vehicle_id,
           line: v.line,
-          fromLat: jump ? v.lat : fromLat,
-          fromLon: jump ? v.lon : fromLon,
-          toLat: v.lat,
-          toLon: v.lon,
+          fromLat: jump ? snapped.lat : fromLat,
+          fromLon: jump ? snapped.lon : fromLon,
+          toLat: snapped.lat,
+          toLon: snapped.lon,
           bearing: frame.mode === 'REPLAY' ? null : v.bearing,
           state,
           t0: now,
@@ -446,25 +466,25 @@ export function createMap(
       }
       slides = next;
 
-      // flags: live only
+      // flags: live only — same snapped coords as the tram (skip if hidden).
       const flagFc: FeatureCollection = {
         type: 'FeatureCollection',
         features:
           dataMode === 'LIVE'
-            ? frame.flags.map((f) => {
-                const v = frame.vehicles.find((x) => x.vehicle_id === f.vehicle_id);
+            ? frame.flags.flatMap((f) => {
                 const s = slides.get(f.vehicle_id);
-                const lat = v?.lat ?? s?.toLat ?? 0;
-                const lon = v?.lon ?? s?.toLon ?? 0;
-                return {
-                  type: 'Feature' as const,
-                  id: f.vehicle_id,
-                  properties: { id: f.vehicle_id, line: f.line },
-                  geometry: {
-                    type: 'Point' as const,
-                    coordinates: toLngLat(lat, lon),
+                if (!s) return [];
+                return [
+                  {
+                    type: 'Feature' as const,
+                    id: f.vehicle_id,
+                    properties: { id: f.vehicle_id, line: f.line },
+                    geometry: {
+                      type: 'Point' as const,
+                      coordinates: toLngLat(s.toLat, s.toLon),
+                    },
                   },
-                };
+                ];
               })
             : [],
       };
