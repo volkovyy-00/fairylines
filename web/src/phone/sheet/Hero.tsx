@@ -1,5 +1,9 @@
-import { blockedMin } from '../format';
+import { blockedMin, humanEdgeLabel } from '../format';
 import type { LiveJam } from '../types';
+
+function jamTitle(jam: LiveJam): string {
+  return humanEdgeLabel(jam.from_name, jam.to_name);
+}
 
 export function Hero(props: {
   jam: LiveJam | null;
@@ -23,9 +27,7 @@ export function Hero(props: {
       <div className="fl-hero">
         <div className="fl-hero-row">
           <div>
-            <h2 className="fl-headline">
-              {jam.from_name} → {jam.to_name}
-            </h2>
+            <h2 className="fl-headline">{jamTitle(jam)}</h2>
             <p className="fl-badge-line">
               {jam.lines.map((l) => (
                 <span key={l} className="fl-line-chip">
@@ -77,9 +79,7 @@ export function Hero(props: {
       <p className="fl-status-line">{status}</p>
       <div className="fl-hero-row">
         <div>
-          <h2 className="fl-headline">
-            {jam.from_name} → {jam.to_name}
-          </h2>
+          <h2 className="fl-headline">{jamTitle(jam)}</h2>
           <p className="fl-badge-line">
             {jam.lines.map((l) => (
               <span key={l} className="fl-line-chip">
@@ -111,7 +111,7 @@ export function OtherJamRow(props: {
       className="fl-jam-row"
       onClick={() => onSelect(jam.jam_id)}
     >
-      {jam.from_name} → {jam.to_name}
+      {humanEdgeLabel(jam.from_name, jam.to_name)}
     </button>
   );
 }

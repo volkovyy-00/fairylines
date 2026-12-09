@@ -530,7 +530,7 @@ export default {
     ]
   },
   "snowdrift": {
-    "line-color": "#8FD3FF",
+    "line-color": "#C8ECFF",
     "line-width": [
       "match",
       [
@@ -541,10 +541,10 @@ export default {
         0,
         10
       ],
-      8,
+      14,
       20,
-      6,
-      4
+      11,
+      8
     ],
     "line-blur": [
       "interpolate",
@@ -556,13 +556,13 @@ export default {
         "zoom"
       ],
       10,
-      0.84,
+      0.4,
       13,
-      2,
+      1,
       16,
-      4.2
+      2
     ],
-    "line-opacity": 0.95
+    "line-opacity": 1
   },
   "queue": {
     "line-color": "#8FD3FF",

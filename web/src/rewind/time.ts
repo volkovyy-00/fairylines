@@ -97,6 +97,29 @@ export function snapTo5Min(ms: number): number {
   return Date.parse(iso);
 }
 
+/** Snap epoch ms up to a 5-minute Prague mark (at or after `ms`). */
+export function ceilTo5Min(ms: number): number {
+  const floored = snapTo5Min(ms);
+  if (floored >= ms) return floored;
+  return floored + 5 * 60 * 1000;
+}
+
+/**
+ * Parse jam-door id suffix `@YYYYMMDDTHHMMSSZ` (UTC) to epoch ms.
+ * Door may be null; returns null when missing / unparseable.
+ */
+export function parseDoorDetectMs(door: string | null | undefined): number | null {
+  if (!door) return null;
+  const at = door.lastIndexOf('@');
+  if (at < 0) return null;
+  const raw = door.slice(at + 1).trim();
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?Z?$/i.exec(raw);
+  if (!m) return null;
+  const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] ?? '00'}Z`;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /** Snap epoch ms down to a 10 s Prague step. */
 export function snapTo10s(ms: number): number {
   const p = pragueParts(ms);
