@@ -562,8 +562,33 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
             ? ({ kind: 'stop_area' as const, key: block })
             : ({ kind: 'edge' as const, key: block });
         map.setBlock(target);
+        const pad = sheetPadding(sheetPx('half', true));
         if (body.target_kind === 'stop_area') {
-          map.fitStop(block, sheetPadding(sheetPx('half', true)));
+          map.fitStop(block, pad);
+        } else {
+          // Frame the blocked stretch above the half sheet so the ✕ / queue show.
+          const topo = map.topology();
+          const edge = topo?.edges.find((e) => e.id === block);
+          const from = edge && topo?.stops.find((s) => s.id === edge.from);
+          const to = edge && topo?.stops.find((s) => s.id === edge.to);
+          if (from && to) {
+            const latPad = 0.0015;
+            const lonPad = 0.002;
+            map.fitBounds(
+              {
+                sw: {
+                  lat: Math.min(from.lat, to.lat) - latPad,
+                  lon: Math.min(from.lon, to.lon) - lonPad,
+                },
+                ne: {
+                  lat: Math.max(from.lat, to.lat) + latPad,
+                  lon: Math.max(from.lon, to.lon) + lonPad,
+                },
+              },
+              pad,
+              16,
+            );
+          }
         }
       } catch {
         /* leave prior */
@@ -590,17 +615,10 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
         edges,
         held: frame.held,
         lines: frame.lines,
+        queue_m: frame.queue_m,
       },
-      labels: [10, 20, 30]
-        .filter((p) => p <= sliderMin)
-        .map((p) => {
-          const f = closure.frames.find((x) => x.m === p);
-          return {
-            plus_min: p,
-            held: f?.held ?? 0,
-            edge: f?.edges[0]?.[0] ?? closure.blocked_edges[0]!,
-          };
-        }),
+      // Map draws one "N trams stuck · Xm" label from queue_m; no +10/+20/+30.
+      labels: [],
     });
   }, [closure, sliderMin, clockState.block]);
 
