@@ -57,11 +57,19 @@ import {
   applyLaunchFrame,
   buildVehicleFrame,
   forecastToSnowdrift,
+  jamBounds,
   jamFileToMapJam,
   liveOpenJams,
   liveToMapJams,
+  normalizeIncidents,
   sheetPadding,
 } from './mapBridge';
+import {
+  buildSeedFrames,
+  fetchRecentSteps,
+  SEED_WAIT_MS,
+  type SeedStep,
+} from './liveSeed';
 import type { CreateMap, MapApi, Topology } from './mapTypes';
 import {
   observedStuckCount,
@@ -134,6 +142,9 @@ function pragueToday(): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Fallback glide duration when a LIVE fix carries no fix_ts. */
+const LIVE_SLIDE_HINT_MS = 45_000;
+
 function speedOf(c: ClockState): 1 | 10 | 60 {
   return c.x ?? 1;
 }
@@ -159,7 +170,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
 
   const [webglOk, setWebglOk] = useState(true);
   const [height, setHeight] = useState<SheetHeight>('peek');
-  const [incidents, setIncidents] = useState<LiveIncidents | null>(null);
+  const [incidentsRaw, setIncidentsRaw] = useState<LiveIncidents | null>(null);
   const [live, setLive] = useState<LiveFile | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
@@ -181,6 +192,12 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const pendingBlockRef = useRef<PendingBlock | null>(null);
   pendingBlockRef.current = pendingBlock;
   const frozenLiveRef = useRef<LiveFile | null>(null);
+  /**
+   * Recent recorded steps used to pre-fill tram glides when LIVE (re)starts.
+   * null = still loading (first LIVE frame waits ≤ SEED_WAIT_MS for it).
+   */
+  const [seed, setSeed] = useState<{ steps: SeedStep[] } | null>(null);
+  const seedPendingRef = useRef(true);
   /** Prefetched jam files for REPLAY stuck-tram membership + human names. */
   const jamFilesRef = useRef<Map<string, JamFile>>(new Map());
   const [jamFilesTick, setJamFilesTick] = useState(0);
@@ -191,6 +208,12 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const toastedIdsRef = useRef<Set<string>>(new Set());
   const demoPlayRef = useRef(false);
 
+  /** Real stop names + same-stop / depot jams removed, once, for every consumer. */
+  const incidents = useMemo(
+    () => (incidentsRaw ? normalizeIncidents(incidentsRaw, topology) : null),
+    [incidentsRaw, topology],
+  );
+
   const mode = appMode(clockState);
   const replay = mode === 'REPLAY';
   const blocking = mode === 'WHAT-IF';
@@ -199,6 +222,27 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   useEffect(() => {
     incidentsRef.current = incidents;
   }, [incidents]);
+
+  // LIVE (re)start: fetch the last ~90 s of recorded tram positions once.
+  useEffect(() => {
+    if (replay || blocking) {
+      seedPendingRef.current = true;
+      setSeed(null);
+      return;
+    }
+    let cancelled = false;
+    const settle = (steps: SeedStep[]) => {
+      if (!cancelled) setSeed((cur) => cur ?? { steps });
+    };
+    const timer = window.setTimeout(() => settle([]), SEED_WAIT_MS);
+    void fetchRecentSteps(Date.now())
+      .then(settle)
+      .catch(() => settle([]));
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [replay, blocking]);
 
   useEffect(() => {
     if (blocking) setPendingBlock(null);
@@ -250,16 +294,22 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     setHeight('half');
   }, [setClock]);
 
-  const flyToJamPoint = useCallback(
-    (m: MapApi, jamId: string, lat: number, lon: number) => {
-      const la = Number(lat);
-      const lo = Number(lon);
-      if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+  /**
+   * Frame a jam (its stretch + both stops) in the map area the sheet leaves
+   * free. createMap falls back to a plain fly-to if the padding cannot fit.
+   */
+  const fitJam = useCallback(
+    (
+      m: MapApi,
+      jam: { jam_id: string; edge: string; lat: number; lon: number },
+      select = true,
+    ) => {
+      const bounds = jamBounds(jam, m.topology());
+      if (!bounds) return;
       m.setBlock(null);
-      m.setSelection({ kind: 'jam', id: jamId });
-      // flyTo avoids fitBounds NaN when the sheet/map size is mid-transition.
+      if (select) m.setSelection({ kind: 'jam', id: jam.jam_id });
       try {
-        m.flyTo({ lat: la, lon: lo }, 14);
+        m.fitBounds(bounds, sheetPadding(sheetPx('half', true)), 15);
       } catch {
         /* map not ready — ignore */
       }
@@ -276,11 +326,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       setHeight('half');
       const m = map ?? mapRef.current;
       const jam = incidentsRef.current?.jams.find((j) => j.jam_id === jamId);
-      if (m && jam) {
-        flyToJamPoint(m, jamId, jam.lat, jam.lon);
-      }
+      if (m && jam) fitJam(m, jam);
     },
-    [flyToJamPoint, setClock],
+    [fitJam, setClock],
   );
 
   // Map bootstrap
@@ -369,19 +417,17 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   useEffect(() => {
     let cancelled = false;
     const poll = async () => {
-      try {
-        const [inc, lf, st] = await Promise.all([
-          fetchLiveIncidents(),
-          fetchLiveFile(),
-          fetchStats(),
-        ]);
-        if (cancelled) return;
-        setIncidents(inc);
-        setLive(lf);
-        setStats(st);
-      } catch {
-        /* keep last good */
-      }
+      // Independent: a failed stats / live-file fetch must not drop fresh jams.
+      const [inc, lf, st] = await Promise.allSettled([
+        fetchLiveIncidents(),
+        fetchLiveFile(),
+        fetchStats(),
+      ]);
+      if (cancelled) return;
+      if (inc.status === 'fulfilled') setIncidentsRaw(inc.value);
+      if (lf.status === 'fulfilled') setLive(lf.value);
+      if (st.status === 'fulfilled') setStats(st.value);
+      /* rejected → keep last good */
     };
     void poll();
     const id = window.setInterval(poll, 10_000);
@@ -443,6 +489,8 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     const dayJams = rewind.anomalies?.jams ?? [];
     const hist = history?.jams ?? [];
     for (const j of [...hist, ...todayJams, ...dayJams]) {
+      // Same rule as LIVE: no same-stop or depot jams on the replay map / toasts.
+      if (isHiddenJam(j) || isHiddenJam(resolveJamStopNames(j, topology))) continue;
       byId.set(j.jam_id, {
         jam_id: j.jam_id,
         edge: j.edge,
@@ -456,7 +504,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       });
     }
     return [...byId.values()];
-  }, [history, todayJams, rewind.anomalies]);
+  }, [history, todayJams, rewind.anomalies, topology]);
 
   /** Past jams only in REPLAY: bulbs for jams active at the replayed clock. */
   const replayBulbs = useMemo(() => {
@@ -851,8 +899,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       const snap = frozenLiveRef.current;
       if (!snap || !incidents) return;
       map.setDataMode('LIVE');
+      // Same frozen fixes every run: glides already queued finish, nothing restarts.
       map.setVehicles(buildVehicleFrame(snap, incidents, 'LIVE'), {
-        slideMs: 0,
+        slideMs: LIVE_SLIDE_HINT_MS,
       });
       map.setTramDim(true);
       return;
@@ -861,12 +910,26 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     map.setTramDim(false);
     if (!live || !incidents) return;
     map.setDataMode('LIVE');
-    const instant = liveInstantRef.current;
-    liveInstantRef.current = false;
-    // slideMs is a fallback hint; createMap prefers each tram's fix_ts delta.
-    map.setVehicles(buildVehicleFrame(live, incidents, 'LIVE'), {
-      slideMs: instant ? 0 : 45_000,
-    });
+    // Vehicles wait (≤ SEED_WAIT_MS) for the seed on a LIVE (re)start; jams never wait.
+    if (!seedPendingRef.current || seed) {
+      const instant = liveInstantRef.current;
+      liveInstantRef.current = false;
+      const frame = buildVehicleFrame(live, incidents, 'LIVE');
+      let seeded = false;
+      if (seedPendingRef.current && seed) {
+        seedPendingRef.current = false;
+        // Place each tram where it was ~90 s ago, then queue its recorded moves.
+        const frames = buildSeedFrames(seed.steps, frame);
+        frames.forEach((f, i) =>
+          map.setVehicles(f, { slideMs: i === 0 ? 0 : LIVE_SLIDE_HINT_MS }),
+        );
+        seeded = frames.length > 0;
+      }
+      // slideMs is a fallback hint; createMap glides each tram over its own fix_ts delta.
+      map.setVehicles(frame, {
+        slideMs: instant && !seeded ? 0 : LIVE_SLIDE_HINT_MS,
+      });
+    }
     // LIVE map: only open jams from the live detector (no past-jam bulbs).
     map.setJams(liveToMapJams(incidents.jams));
     // Never draw a replay/featured Snowdrift while the clock says LIVE.
@@ -885,7 +948,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       map.setSnowdrift(null);
     }
     if (selectedId) map.setSelection({ kind: 'jam', id: selectedId });
-  }, [live, incidents, jamFile, selectedId, replay, blocking]);
+  }, [live, incidents, jamFile, selectedId, replay, blocking, seed]);
 
   // Selected jam: Snowdrift + selection ring while in REPLAY (stretch from open set).
   useEffect(() => {
@@ -944,9 +1007,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       setPendingBlock(null);
       setSelectedId(jamFile.jam_id);
       setHeight('half');
-      flyToJamPoint(m, jamFile.jam_id, jamFile.lat, jamFile.lon);
+      fitJam(m, { ...jamFile, edge: jamFile.jam_key });
     }
-  }, [flyToJamPoint, jamFile, replay, selectJam, selectedLive]);
+  }, [fitJam, jamFile, replay, selectJam, selectedLive]);
 
   /** Fit the map to the jam whenever a replay jam file opens / changes. */
   useEffect(() => {
@@ -956,10 +1019,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     if (!m) return;
     // Defer one frame so MapLibre has committed REPLAY mode / sheet padding.
     const id = window.requestAnimationFrame(() => {
-      flyToJamPoint(m, jamFile.jam_id, jamFile.lat, jamFile.lon);
+      fitJam(m, { ...jamFile, edge: jamFile.jam_key });
     });
     return () => window.cancelAnimationFrame(id);
-  }, [replay, jamFile?.jam_id, jamFile?.lat, jamFile?.lon, flyToJamPoint]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refit only when the jam changes
+  }, [replay, jamFile?.jam_id, jamFile?.lat, jamFile?.lon, fitJam]);
 
   /** Handle time for observed[] bind — rewind ms, else URL t, else jam detect. */
   const replayHandleMs = useMemo(() => {
@@ -975,14 +1039,35 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     return 0;
   }, [replay, rewind.valueMs, clockState.t, jamFile?.t_detect]);
 
+  /**
+   * Jam the replay hero describes: the selected one, else (e.g. the "Watch the
+   * jam build up" lead-in, which selects nothing) the jam open at the replayed
+   * time — the featured jam first, then the longest queue.
+   */
+  const replayHeroFile = useMemo((): JamFile | null => {
+    if (!replay) return null;
+    if (jamFile) return jamFile;
+    if (activeShowcase.length === 0) return null;
+    const featuredId = stats?.featured_jam_id;
+    const pick =
+      activeShowcase.find((j) => j.jam_id === featuredId) ??
+      [...activeShowcase].sort((a, b) => b.n_queued - a.n_queued)[0]!;
+    return (
+      jamFilesRef.current.get(pick.jam_id) ??
+      (featuredFile?.jam_id === pick.jam_id ? featuredFile : null)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- jamFilesTick tracks jamFilesRef
+  }, [replay, jamFile, activeShowcase, stats?.featured_jam_id, featuredFile, jamFilesTick]);
+
   /** Observed minute for the replay handle (not the clearing `.at(-1)` tail). */
   const replayObserved: ObservedMinute | null = useMemo(() => {
-    if (!replay || !jamFile) return null;
-    return pickObservedMinute(jamFile.observed, replayHandleMs);
-  }, [replay, jamFile, replayHandleMs]);
+    if (!replay || !replayHeroFile) return null;
+    return pickObservedMinute(replayHeroFile.observed, replayHandleMs);
+  }, [replay, replayHeroFile, replayHandleMs]);
 
   /** REPLAY hero from jam file — OBSERVED stuck count, never live empty copy. */
   const replayHeroJam = useMemo((): LiveJam | null => {
+    const jamFile = replayHeroFile;
     if (!replay || !jamFile) return null;
     const obs = replayObserved;
     const stuck =
@@ -1024,7 +1109,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       mode: jamFile.mode,
       incident_id: jamFile.betterstack?.incident_id ?? null,
     };
-  }, [replay, jamFile, replayObserved, topology]);
+  }, [replay, replayHeroFile, replayObserved, topology]);
 
   const tramsNow = useMemo(() => {
     if (replay) return rewind.vehicles.length;
@@ -1150,7 +1235,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     return demoReplayStartMs(jamTimeMs(src));
   }, [featuredFile]);
 
-  /** LIVE-only CTA; hidden once inside the replay sheet. */
+  /** "Watch the 2 Dec jam build up" — LIVE sheet only, never inside the replay sheet. */
   const demoLabel = Number.isFinite(demoStartMs)
     ? demoReplayLabel(demoStartMs)
     : null;
@@ -1170,6 +1255,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     });
     setSelectedId(null);
     setHeight('half');
+    // No jam is selected during the lead-in, so frame the featured jam here.
+    const m = mapRef.current;
+    if (m && featuredFile) {
+      fitJam(m, { ...featuredFile, edge: featuredFile.jam_key }, false);
+    }
   };
 
   const startPreset = (p: Preset) => {
@@ -1330,8 +1420,8 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 </button>
               ) : null}
 
-              {/* Demo lead-in lives only inside the REPLAY sheet — never on LIVE home. */}
-              {replay && demoLabel ? (
+              {/* Featured-jam lead-in: offered from LIVE, hidden once a replay is open. */}
+              {!replay && demoLabel ? (
                 <button
                   type="button"
                   className="fl-jam-row fl-demo-link"

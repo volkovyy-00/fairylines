@@ -25,14 +25,21 @@ import type {
   VehicleState,
 } from './api-types';
 import { toLngLat } from './coords';
-import { geomToLineString, haversineM, midpoint } from './geo';
+import { geomToLineString, midpoint } from './geo';
+import {
+  glideAdvance,
+  glideBuffered,
+  glidePlace,
+  glidePush,
+  glideStart,
+  type Glide,
+} from './glide';
 
 /** LIVE: sparse GPS can jump farther between own fixes; REPLAY stays tight. */
 const TRAM_JUMP_LIVE_M = 1000;
 const TRAM_JUMP_REPLAY_M = 300;
-/** Glide duration from a tram's own fix_ts delta, clamped. */
-const SLIDE_MIN_MS = 10_000;
-const SLIDE_MAX_MS = 60_000;
+/** Frame gap that means the tab was throttled: drop the backlog, do not fast-forward. */
+const STALE_FRAME_MS = 5_000;
 /** Ignore fps degradation during map warm-up. */
 const FPS_GRACE_MS = 5_000;
 /** Re-enable jam pulse after this many consecutive good seconds. */
@@ -58,6 +65,7 @@ import {
 import { snapTramsEnabled } from './snapFlag';
 import { SNAP_HIDE_M, buildTrackSnapIndex, type TrackSnapIndex } from './snapIndex';
 import { buildBasemapStyle, paint } from './style';
+import { buildTrackRouter, type TrackRouter } from './trackPath';
 import { tokens } from './tokens';
 import type { FillerBulb, FullTopology, StopBulb, TopoEdge } from './types';
 import { toPublicTopology } from './types';
@@ -91,16 +99,10 @@ type QueuedCall = () => void;
 type SlideState = {
   id: string;
   line: string;
-  fromLat: number;
-  fromLon: number;
-  toLat: number;
-  toLon: number;
   bearing: number | null;
   state: VehicleState;
-  t0: number;
-  dur: number;
-  /** Last GPS fix_ts (epoch s) this slide targets; unchanged → do not restart. */
-  fixTs: number | null;
+  /** Waypoint queue: one segment per own GPS fix (see glide.ts). */
+  g: Glide;
 };
 
 const TAP_STOP = (presets as { tapStopPx?: number }).tapStopPx ?? 20;
@@ -161,6 +163,12 @@ export function createMap(
   let readyAt = 0;
   let fpsGoodStreak = 0;
   let lastTramPaint = 0;
+  let lastSlideTick = 0;
+  let stalledDirty = true;
+  let lastFlags: VehicleFrame['flags'] = [];
+  let flagsPainted = false;
+  /** Routes a tram's move along the wires; null until topology loads. */
+  let trackRouter: TrackRouter | null = null;
   let lastJams: MapJam[] = [];
   let lastBlown: BlownBulbMark[] = [];
   let lastBlownPts: { jam_id: string; lat: number; lon: number; featured: boolean }[] = [];
@@ -265,6 +273,7 @@ export function createMap(
       trackSnap = buildTrackSnapIndex(
         body.edges.map((e) => e.geom).filter((g) => g.length >= 2),
       );
+      trackRouter = buildTrackRouter(body.edges);
       bulbs = buildStopBulbs(body);
       fillers = buildFillers(body, bulbs);
       setSourceData(map, SRC.wires, wiresFC(body.edges));
@@ -439,17 +448,19 @@ export function createMap(
       // Honour the frame's mode so REPLAY dots never sit behind a stale LIVE flag filter.
       const modeChanged = dataMode !== frame.mode;
       dataMode = frame.mode;
-      const now = performance.now();
-      // REPLAY look-ahead (slideMs≤0) + mode switch + reduced-motion: place instantly.
-      // LIVE keeps gliding even if the caller passes a hint; per-tram fix_ts owns duration.
-      const replayInstant = frame.mode === 'REPLAY' && o.slideMs <= 0;
-      const forceInstant = modeChanged || reducedMotion || replayInstant;
-      const jumpM = frame.mode === 'LIVE' ? TRAM_JUMP_LIVE_M : TRAM_JUMP_REPLAY_M;
+      const live = frame.mode === 'LIVE';
+      // slideMs ≤ 0 = place instantly (REPLAY look-ahead frames, first LIVE frame
+      // after REPLAY / WHAT-IF). Otherwise LIVE glides each tram over its own
+      // fix_ts delta; slideMs is only the fallback when a fix has no fix_ts.
+      const forceInstant = modeChanged || reducedMotion || o.slideMs <= 0;
+      const jumpM = live ? TRAM_JUMP_LIVE_M : TRAM_JUMP_REPLAY_M;
       const next = new Map<string, SlideState>();
       const stalledIds = new Set(
         lastJams.filter((j) => j.state !== 'cleared').flatMap((j) => j.member_ids),
       );
       let anyGlide = false;
+      // Moves follow the wires; ?snap=0 also turns this off (straight chords).
+      const route = snapTramsEnabled() ? trackRouter?.route : undefined;
 
       for (const v of frame.vehicles) {
         const snapped = snapVehicle(v.lat, v.lon);
@@ -459,117 +470,49 @@ export function createMap(
         let state = v.state;
         if (stalledIds.has(v.vehicle_id)) state = 'STALLED';
         // Replay has no bearing and no standing heuristic — always draw as MOVING dots.
-        if (frame.mode === 'REPLAY' && state !== 'STALLED') state = 'MOVING';
+        if (!live && state !== 'STALLED') state = 'MOVING';
 
         const fixRaw = (v as unknown as { fix_ts?: unknown }).fix_ts;
         const fixTs =
           typeof fixRaw === 'number' && Number.isFinite(fixRaw) ? fixRaw : null;
 
         const prev = slides.get(v.vehicle_id);
-
-        // Same GPS fix as last poll → keep this tram's glide; do not restart.
-        if (
-          prev &&
-          !forceInstant &&
-          ((fixTs != null && prev.fixTs === fixTs) ||
-            (fixTs == null &&
-              prev.toLat === snapped.lat &&
-              prev.toLon === snapped.lon))
-        ) {
-          next.set(v.vehicle_id, {
-            ...prev,
-            line: v.line,
-            bearing: frame.mode === 'REPLAY' ? null : v.bearing,
-            state,
-          });
-          if (prev.dur > 0 && now - prev.t0 < prev.dur) anyGlide = true;
-          continue;
-        }
-
-        const fromLat = prev ? interp(prev).lat : snapped.lat;
-        const fromLon = prev ? interp(prev).lon : snapped.lon;
-        const movedM = prev
-          ? haversineM(fromLat, fromLon, snapped.lat, snapped.lon)
-          : 0;
-        const jump = !prev || forceInstant || movedM > jumpM;
-
-        let dur = 0;
-        if (!jump) {
-          if (
-            frame.mode === 'LIVE' &&
-            fixTs != null &&
-            prev?.fixTs != null &&
-            fixTs > prev.fixTs
-          ) {
-            dur = Math.min(
-              SLIDE_MAX_MS,
-              Math.max(SLIDE_MIN_MS, (fixTs - prev.fixTs) * 1000),
-            );
-          } else if (frame.mode === 'LIVE') {
-            // First fix for this tram / missing fix_ts: fall back to caller hint.
-            const hint = Math.max(0, o.slideMs);
-            dur =
-              hint > 0
-                ? Math.min(SLIDE_MAX_MS, Math.max(SLIDE_MIN_MS, hint))
-                : SLIDE_MIN_MS;
+        let g: Glide;
+        if (!prev) {
+          g = glideStart(snapped.lat, snapped.lon, fixTs);
+        } else {
+          g = prev.g;
+          if (forceInstant) {
+            glidePlace(g, snapped.lat, snapped.lon);
+            g.fixTs = fixTs;
           } else {
-            dur = Math.max(0, o.slideMs);
+            // Unchanged fix → untouched: a poll never restarts this tram's glide.
+            glidePush(g, snapped.lat, snapped.lon, fixTs, {
+              jumpM,
+              hintMs: o.slideMs,
+              durMs: live ? undefined : o.slideMs,
+              route,
+            });
           }
         }
-
-        if (dur > 0) anyGlide = true;
+        if (g.segs.length > 0) anyGlide = true;
+        if (prev && prev.state !== state) stalledDirty = true;
         next.set(v.vehicle_id, {
           id: v.vehicle_id,
           line: v.line,
-          fromLat: jump ? snapped.lat : fromLat,
-          fromLon: jump ? snapped.lon : fromLon,
-          toLat: snapped.lat,
-          toLon: snapped.lon,
-          bearing: frame.mode === 'REPLAY' ? null : v.bearing,
+          bearing: live ? v.bearing : null,
           state,
-          t0: now,
-          dur,
-          fixTs,
+          g,
         });
       }
+      if (next.size !== slides.size) stalledDirty = true;
       slides = next;
-
-      // flags: live only — same snapped coords as the tram (skip if hidden).
-      const flagFc: FeatureCollection = {
-        type: 'FeatureCollection',
-        features:
-          dataMode === 'LIVE'
-            ? frame.flags.flatMap((f) => {
-                const s = slides.get(f.vehicle_id);
-                if (!s) return [];
-                return [
-                  {
-                    type: 'Feature' as const,
-                    id: f.vehicle_id,
-                    properties: { id: f.vehicle_id, line: f.line },
-                    geometry: {
-                      type: 'Point' as const,
-                      coordinates: toLngLat(s.toLat, s.toLon),
-                    },
-                  },
-                ];
-              })
-            : [],
-      };
-      setSourceData(map, SRC.flags, flagFc);
+      // flags: live only — painted at the tram's drawn position (skip if hidden).
+      lastFlags = live ? frame.flags : [];
       paintVehicles(true);
-      // RAF glide while any tram is mid-slide. REPLAY look-ahead is slideMs 0.
-      if (!paused && anyGlide) startSlideLoop();
+      // RAF glide while any tram has queued motion. REPLAY look-ahead is slideMs 0.
+      if (!paused && anyGlide && !slideRaf) startSlideLoop();
     });
-  }
-
-  function interp(s: SlideState): { lat: number; lon: number } {
-    if (s.dur <= 0) return { lat: s.toLat, lon: s.toLon };
-    const t = Math.min(1, (performance.now() - s.t0) / s.dur);
-    return {
-      lat: s.fromLat + (s.toLat - s.fromLat) * t,
-      lon: s.fromLon + (s.toLon - s.fromLon) * t,
-    };
   }
 
   function paintVehicles(force = false): void {
@@ -580,44 +523,75 @@ export function createMap(
     lastTramPaint = now;
     const moving: Feature[] = [];
     const stalled: Feature[] = [];
+    let stalledMoving = false;
     for (const s of slides.values()) {
-      const raw = interp(s);
-      // Re-snap every paint so LIVE mid-glide chords stay on the wire.
-      const snapped = snapVehicle(raw.lat, raw.lon);
-      if (!snapped) continue;
+      // Fixes are snapped on arrival and moves are routed along the wires, so
+      // the glide position is already on-track: no per-frame re-snap.
       const feat: Feature = {
         type: 'Feature',
         id: s.id,
         properties: { id: s.id, line: s.line, state: s.state, k: 0 },
-        geometry: { type: 'Point', coordinates: toLngLat(snapped.lat, snapped.lon) },
+        geometry: { type: 'Point', coordinates: toLngLat(s.g.lat, s.g.lon) },
       };
-      if (s.state === 'STALLED') stalled.push(feat);
-      else moving.push(feat);
+      if (s.state === 'STALLED') {
+        stalled.push(feat);
+        if (s.g.segs.length > 0) stalledMoving = true;
+      } else moving.push(feat);
     }
     setSourceData(map, SRC.trams, { type: 'FeatureCollection', features: moving });
-    setSourceData(map, SRC.stalled, { type: 'FeatureCollection', features: stalled });
+    // Stuck trams barely move: only re-upload their source when something changed.
+    if (force || stalledDirty || stalledMoving) {
+      stalledDirty = stalledMoving;
+      setSourceData(map, SRC.stalled, { type: 'FeatureCollection', features: stalled });
+    }
+    if (force || lastFlags.length > 0 || flagsPainted) {
+      const flagFeats: Feature[] = [];
+      for (const f of lastFlags) {
+        const s = slides.get(f.vehicle_id);
+        if (!s) continue;
+        flagFeats.push({
+          type: 'Feature',
+          id: f.vehicle_id,
+          properties: { id: f.vehicle_id, line: f.line },
+          geometry: { type: 'Point', coordinates: toLngLat(s.g.lat, s.g.lon) },
+        });
+      }
+      flagsPainted = flagFeats.length > 0;
+      setSourceData(map, SRC.flags, { type: 'FeatureCollection', features: flagFeats });
+    }
   }
 
-  /** Per-frame interpolate by vehicle_id until every slide reaches its next fix. */
+  /** Drop every tram's queued motion and place it at its newest fix. */
+  function placeAllAtNewest(): void {
+    for (const s of slides.values()) glidePlace(s.g);
+  }
+
+  /** Advance every glide each frame; runs only while some tram has motion queued. */
   function startSlideLoop(): void {
     cancelAnimationFrame(slideRaf);
+    lastSlideTick = performance.now();
     const tick = () => {
       if (destroyed || paused || !map) {
         slideRaf = 0;
         return;
       }
-      paintVehicles(false);
       const now = performance.now();
+      const dt = now - lastSlideTick;
+      lastSlideTick = now;
       let any = false;
-      for (const s of slides.values()) {
-        if (s.dur > 0 && now - s.t0 < s.dur) {
-          any = true;
-          break;
+      if (dt > STALE_FRAME_MS) {
+        // Tab was throttled: polls kept queueing fixes while no frame ran.
+        placeAllAtNewest();
+        paintVehicles(true);
+      } else {
+        for (const s of slides.values()) {
+          if (s.g.segs.length > 0 && glideAdvance(s.g, dt)) any = true;
         }
+        // Last frame of a glide always paints so dots land exactly on the fix.
+        paintVehicles(!any);
       }
-      // Keep RAF only while gliding — ~350 trams stay smooth on phone.
-      if (any) slideRaf = requestAnimationFrame(tick);
-      else slideRaf = 0;
+      // Keep RAF only while gliding — an idle network costs no frames.
+      slideRaf = any ? requestAnimationFrame(tick) : 0;
     };
     slideRaf = requestAnimationFrame(tick);
   }
@@ -681,8 +655,9 @@ export function createMap(
       const bulbFeats: Feature[] = [];
       for (const j of jams) {
         if (j.state === 'cleared') continue;
-        // Clearing jams fade out (showcase); open/clearing still draw.
-        const fade = j.state === 'clearing' ? 1 : 0;
+        // REPLAY showcase: a just-cleared jam fades out for a few seconds.
+        // LIVE: a CLEARING jam is still an open jam (up to 10 min) — keep it lit.
+        const fade = j.state === 'clearing' && dataMode === 'REPLAY' ? 1 : 0;
         const edge = edgeById.get(j.edge);
         if (edge && edge.geom.length >= 2) {
           lineFeats.push({
@@ -760,11 +735,17 @@ export function createMap(
         const stalledIds = new Set(
           jams.filter((x) => x.state !== 'cleared').flatMap((x) => x.member_ids),
         );
+        let changed = false;
         for (const s of slides.values()) {
+          const was = s.state;
           if (stalledIds.has(s.id)) s.state = 'STALLED';
           else if (s.state === 'STALLED') s.state = 'MOVING';
+          if (s.state !== was) changed = true;
         }
-        paintVehicles();
+        if (changed) {
+          stalledDirty = true;
+          paintVehicles(true);
+        }
       }
     });
   }
@@ -1023,7 +1004,7 @@ export function createMap(
 
   function setJamOpacity(o: number): void {
     if (!map) return;
-    // fade=1 → clearing jam (showcase): hold at ~25% while PhoneApp times it out.
+    // fade=1 → REPLAY showcase jam that just cleared: hold at ~25% while PhoneApp times it out.
     const fadeMul: unknown = [
       'case',
       ['==', ['to-number', ['get', 'fade']], 1],
@@ -1122,6 +1103,7 @@ export function createMap(
 
   function pauseInternal(): void {
     cancelAnimationFrame(slideRaf);
+    slideRaf = 0;
     cancelAnimationFrame(jamPulseRaf);
     cancelAnimationFrame(blownPulseRaf);
     cancelAnimationFrame(fpsRaf);
@@ -1135,22 +1117,37 @@ export function createMap(
       if (lastBlownPts.some((p) => p.featured)) startBlownPulse();
     }
     startFpsWatch();
-    startSlideLoop();
+    // Polls kept arriving while hidden: show the newest fix, not a fast-forward.
+    placeAllAtNewest();
+    paintVehicles(true);
     // re-apply snow if cleared by reduced motion flip
     if (lastSnow) setSnowdrift(lastSnow);
   }
 
   function fitCamera(bounds: Bounds, padding: Padding, maxZoom?: number, dur = FIT_MS): void {
     if (!map) return;
-    map.fitBounds(
-      [toLngLat(bounds.sw.lat, bounds.sw.lon), toLngLat(bounds.ne.lat, bounds.ne.lon)],
-      {
-        padding,
-        maxZoom,
-        duration: reducedMotion ? 0 : dur,
-        essential: true,
-      },
-    );
+    const box: [[number, number], [number, number]] = [
+      toLngLat(bounds.sw.lat, bounds.sw.lon),
+      toLngLat(bounds.ne.lat, bounds.ne.lon),
+    ];
+    const duration = reducedMotion ? 0 : dur;
+    // Padding larger than the canvas (sheet mid-transition, tiny viewport) makes
+    // fitBounds a silent no-op: fall back to centring on the box.
+    const cam = map.cameraForBounds(box, { padding, maxZoom });
+    const z = cam?.zoom;
+    if (cam && typeof z === 'number' && Number.isFinite(z)) {
+      map.fitBounds(box, { padding, maxZoom, duration, essential: true });
+      return;
+    }
+    map.flyTo({
+      center: toLngLat(
+        (bounds.sw.lat + bounds.ne.lat) / 2,
+        (bounds.sw.lon + bounds.ne.lon) / 2,
+      ),
+      zoom: Math.min(maxZoom ?? 14, 14),
+      duration,
+      essential: true,
+    });
   }
 
   const api: MapApi = {
@@ -1260,6 +1257,29 @@ export function createMap(
   void lastBlock;
   void lastSel;
   void lastBlown;
+
+  // Dev-only probe for motion QA (never in production builds).
+  if (import.meta.env.DEV && typeof window !== 'undefined') {
+    (window as unknown as { __flDebug?: unknown }).__flDebug = {
+      map: () => map,
+      jams: () => lastJams,
+      state: () => ({ dataMode, paused, pulseOff, reducedMotion, slideRaf }),
+      /** Painted position per tram. */
+      trams: () =>
+        [...slides.values()].map((s) => ({
+          id: s.id,
+          lat: s.g.lat,
+          lon: s.g.lon,
+          endLat: s.g.endLat,
+          endLon: s.g.endLon,
+          state: s.state,
+          fixTs: s.g.fixTs,
+          segs: s.g.segs.length,
+          routed: s.g.segs.length > 0 ? Boolean(s.g.segs[0]!.path) : null,
+          buffered: glideBuffered(s.g),
+        })),
+    };
+  }
 
   return api;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isOpenJam } from './format';
-import { liveOpenJams, liveToMapJams } from './mapBridge';
-import type { LiveJam } from './types';
+import { liveOpenJams, liveToMapJams, normalizeIncidents } from './mapBridge';
+import type { LiveIncidents, LiveJam } from './types';
 
 function jam(partial: Partial<LiveJam> & Pick<LiveJam, 'jam_id' | 'state'>): LiveJam {
   return {
@@ -54,5 +54,50 @@ describe('isOpenJam / liveOpenJams', () => {
     expect(maps.map((m) => m.jam_id)).toEqual(['open-1', 'clearing-1']);
     expect(maps.find((m) => m.jam_id === 'clearing-1')!.state).toBe('clearing');
     expect(maps.find((m) => m.jam_id === 'open-1')!.state).toBe('open');
+  });
+});
+
+describe('normalizeIncidents', () => {
+  const topo = {
+    stops: [],
+    edges: [
+      { id: 'U1Z1P>U2Z1P', from: 'U1Z1P', to: 'U2Z1P', from_name: 'Otakarova', to_name: 'Nádraží Vršovice' },
+      { id: 'U2Z1P>U2Z2P', from: 'U2Z1P', to: 'U2Z2P', from_name: 'Nádraží Vršovice', to_name: 'Nádraží Vršovice' },
+      { id: 'U9Z1P>U3Z1P', from: 'U9Z1P', to: 'U3Z1P', from_name: 'Depo Hostivař', to_name: 'Na Homoli' },
+    ],
+  } as unknown as Parameters<typeof normalizeIncidents>[1];
+  const raw = (jams: LiveJam[]) =>
+    ({ ts: '2026-12-09T18:00:00+01:00', jams, no_signal: [], tram_flags: [] }) as unknown as LiveIncidents;
+  const coded = (id: string, edge: string) => {
+    const [from, to] = edge.split('>');
+    return jam({ jam_id: id, state: 'INCIDENT', edge, from_name: from, to_name: to, area_name: from });
+  };
+
+  it('resolves stop codes to topology names', () => {
+    const out = normalizeIncidents(raw([coded('j1', 'U1Z1P>U2Z1P')]), topo);
+    expect(out.jams).toHaveLength(1);
+    expect(out.jams[0]).toMatchObject({
+      from_name: 'Otakarova',
+      to_name: 'Nádraží Vršovice',
+      area_name: 'Otakarova',
+    });
+  });
+
+  it('drops same-stop and depot jams for every consumer', () => {
+    const out = normalizeIncidents(
+      raw([
+        coded('same', 'U2Z1P>U2Z2P'),
+        coded('depot', 'U9Z1P>U3Z1P'),
+        coded('ok', 'U1Z1P>U2Z1P'),
+      ]),
+      topo,
+    );
+    expect(out.jams.map((j) => j.jam_id)).toEqual(['ok']);
+    expect(liveToMapJams(out.jams).map((j) => j.jam_id)).toEqual(['ok']);
+  });
+
+  it('keeps unresolved jams until topology loads', () => {
+    const out = normalizeIncidents(raw([coded('j1', 'U1Z1P>U2Z1P')]), null);
+    expect(out.jams).toHaveLength(1);
   });
 });
