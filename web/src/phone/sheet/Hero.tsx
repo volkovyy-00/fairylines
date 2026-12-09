@@ -11,8 +11,11 @@ export function Hero(props: {
   tramLabel?: string | null;
   /** REPLAY jam hero: stop names + badges + OBSERVED · n trams stuck. */
   observed?: boolean;
+  /** LIVE empty hero: "/api/stats".jams count in the last-10-days line. */
+  jamsLastDays?: number | null;
 }) {
-  const { jam, liveTs, tramsNow, openCount, tramLabel, observed } = props;
+  const { jam, liveTs, tramsNow, openCount, tramLabel, observed, jamsLastDays } =
+    props;
   const countLabel = tramLabel ?? 'trams live';
 
   if (observed && jam) {
@@ -45,10 +48,14 @@ export function Hero(props: {
   }
 
   if (!jam || jam.state === 'CLEARED') {
+    const emptyLine =
+      jamsLastDays != null && Number.isFinite(jamsLastDays)
+        ? `No tram jam right now · ${Math.max(0, Math.round(jamsLastDays))} jams in the last 10 days`
+        : 'No tram jam right now';
     return (
       <div className="fl-hero-row">
         <div>
-          <p className="fl-status-line">No tram jam right now</p>
+          <p className="fl-status-line">{emptyLine}</p>
         </div>
         {tramsNow != null ? (
           <div className="fl-hero-num-wrap">

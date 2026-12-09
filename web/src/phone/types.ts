@@ -198,7 +198,8 @@ export interface HistoryJamMark {
   to_name: string;
   t_start: string;
   t_detect: string;
-  t_clear: string | null;
+  /** ISO string or epoch seconds (API may emit either). */
+  t_clear: string | number | null;
   n_queued: number;
   lines: string[];
   severity: SeverityLevel;

@@ -25,7 +25,10 @@ import type {
   VehicleState,
 } from './api-types';
 import { toLngLat } from './coords';
-import { geomToLineString, midpoint } from './geo';
+import { geomToLineString, haversineM, midpoint } from './geo';
+
+/** Matched vehicle farther than this → jump (no slide). Owner revise after #26. */
+const TRAM_JUMP_M = 300;
 import { buildFillers, buildStopBulbs } from './bulbs';
 import {
   SRC,
@@ -392,11 +395,13 @@ export function createMap(
     runOrQueue(() => {
       if (!map) return;
       // Honour the frame's mode so REPLAY dots never sit behind a stale LIVE flag filter.
+      const modeChanged = dataMode !== frame.mode;
       dataMode = frame.mode;
       const now = performance.now();
-      // Replay steps are discrete 10 s frames — short/zero slide keeps the whole network visible.
-      const replayJump = frame.mode === 'REPLAY' && (slideOff || reducedMotion || o.slideMs <= 0);
-      const dur = replayJump || slideOff || reducedMotion || o.slideMs <= 0 ? 0 : o.slideMs;
+      // Mode/day switch (slideMs≤0) or reduced-motion: place instantly — no map-wide tween.
+      const forceInstant =
+        modeChanged || slideOff || reducedMotion || o.slideMs <= 0;
+      const baseDur = forceInstant ? 0 : o.slideMs;
       const next = new Map<string, SlideState>();
       const stalledIds = new Set(
         lastJams.filter((j) => j.state !== 'cleared').flatMap((j) => j.member_ids),
@@ -411,11 +416,17 @@ export function createMap(
         const prev = slides.get(v.vehicle_id);
         const fromLat = prev ? interp(prev).lat : v.lat;
         const fromLon = prev ? interp(prev).lon : v.lon;
+        const movedM = prev
+          ? haversineM(fromLat, fromLon, v.lat, v.lon)
+          : 0;
+        // Match by vehicle_id; jump when new, mode-switched, or moved >300 m.
+        const jump = !prev || forceInstant || movedM > TRAM_JUMP_M;
+        const dur = jump ? 0 : baseDur;
         next.set(v.vehicle_id, {
           id: v.vehicle_id,
           line: v.line,
-          fromLat,
-          fromLon,
+          fromLat: jump ? v.lat : fromLat,
+          fromLon: jump ? v.lon : fromLon,
           toLat: v.lat,
           toLon: v.lon,
           bearing: frame.mode === 'REPLAY' ? null : v.bearing,

@@ -75,6 +75,9 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
   const mapRef = useRef(map);
   mapRef.current = map;
   speedRef.current = speed;
+  /** Next vehicle push places instantly (mode enter / day switch). */
+  const instantPlaceRef = useRef(false);
+  const lastDayRef = useRef<string | null>(null);
 
   const inReplay = clockT != null;
 
@@ -83,6 +86,13 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
     if (!m) return;
     m.setDataMode('REPLAY');
     const ts = new Date(ms).toISOString();
+    const day = pragueDay(ms);
+    if (lastDayRef.current != null && lastDayRef.current !== day) {
+      instantPlaceRef.current = true;
+    }
+    lastDayRef.current = day;
+    const instant = instantPlaceRef.current;
+    instantPlaceRef.current = false;
     m.setVehicles(
       {
         mode: 'REPLAY',
@@ -97,7 +107,7 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
         })),
         flags: [],
       },
-      { slideMs: 10_000 / speedRef.current },
+      { slideMs: instant ? 0 : 10_000 / speedRef.current },
     );
   });
 
@@ -125,6 +135,8 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
     setHonesty(null);
     setValueMs(0);
     setSelectedDay(null);
+    lastDayRef.current = null;
+    instantPlaceRef.current = true;
     clock.clearReplay();
     mapRef.current?.setDataMode('LIVE');
   });
@@ -228,6 +240,7 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
       destroyPlayer();
       return;
     }
+    instantPlaceRef.current = true;
     const tNow = clock.get().t;
     const fromClock = tNow ? parseCompactT(tNow) : null;
     const startMs =
@@ -279,6 +292,7 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
       if (skipped == null) return;
       ms = skipped;
     }
+    instantPlaceRef.current = true;
     setSelectedDay(day);
     // Clear jam so L9 drops card / Snowdrift / ring (addendum E).
     clock.set({ t: toCompactMark(snapTo5Min(ms)), jam: null });

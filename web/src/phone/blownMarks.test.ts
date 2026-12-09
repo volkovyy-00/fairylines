@@ -1,84 +1,83 @@
 import { describe, expect, it } from 'vitest';
 import {
-  biggestJamLabel,
-  buildBlownMarks,
+  buildReplayBulbs,
+  jamActiveAt,
+  jamTimeMs,
   lastPragueDays,
+  noJamStatusLine,
   pragueDayKey,
+  replayBiggestJamLabel,
 } from './blownMarks';
 
-describe('blownMarks', () => {
-  it('formats Biggest jam label from jam detect time (Prague)', () => {
-    // 2026-12-02T09:04:00Z = 10:04 Prague in December
-    expect(biggestJamLabel('2026-12-02T10:04:00+01:00')).toBe(
-      'Biggest jam · 2 Dec 10:04',
+describe('blownMarks (replay active bulbs)', () => {
+  it('formats Replay biggest jam label from detect time (Prague)', () => {
+    expect(replayBiggestJamLabel('2026-12-02T10:04:00+01:00')).toBe(
+      'Replay biggest jam · 2 Dec 10:04',
     );
   });
 
-  it('aggregates last 10 days by edge; size = jam count', () => {
-    const now = new Date('2026-12-09T12:00:00+01:00');
-    const marks = buildBlownMarks(
+  it('parses ISO and epoch-second clears', () => {
+    expect(jamTimeMs('2026-12-02T10:04:00+01:00')).toBe(
+      Date.parse('2026-12-02T10:04:00+01:00'),
+    );
+    expect(jamTimeMs(1796204211)).toBe(1796204211 * 1000);
+    expect(jamTimeMs('1796204211')).toBe(1796204211 * 1000);
+  });
+
+  it('jamActiveAt is half-open [t_start, t_clear)', () => {
+    const jam = {
+      t_start: '2026-12-02T10:04:00+01:00',
+      t_clear: '2026-12-02T10:36:51+01:00',
+    };
+    const start = Date.parse(jam.t_start);
+    const clear = Date.parse(jam.t_clear);
+    expect(jamActiveAt(jam, start)).toBe(true);
+    expect(jamActiveAt(jam, start + 60_000)).toBe(true);
+    expect(jamActiveAt(jam, clear)).toBe(false);
+    expect(jamActiveAt(jam, start - 1)).toBe(false);
+    expect(jamActiveAt({ t_start: jam.t_start, t_clear: null }, clear + 1)).toBe(
+      true,
+    );
+  });
+
+  it('buildReplayBulbs keeps only jams open at the replayed instant', () => {
+    const at = Date.parse('2026-12-02T10:10:00+01:00');
+    const marks = buildReplayBulbs(
       [
         {
           jam_id: 'A>B@20261202T090400Z',
           edge: 'A>B',
+          t_start: '2026-12-02T10:04:00+01:00',
           t_detect: '2026-12-02T10:04:00+01:00',
+          t_clear: 1796204211, // ~10:36 Prague
         },
         {
-          jam_id: 'A>B@20261205T120000Z',
-          edge: 'A>B',
-          t_detect: '2026-12-05T13:00:00+01:00',
-        },
-        {
-          jam_id: 'C>D@20261208T080000Z',
+          jam_id: 'C>D@20261202T120000Z',
           edge: 'C>D',
-          t_detect: '2026-12-08T09:00:00+01:00',
+          t_start: '2026-12-02T12:00:00+01:00',
+          t_detect: '2026-12-02T12:00:00+01:00',
+          t_clear: null,
         },
-        // outside window (20 Nov)
         {
-          jam_id: 'E>F@20261120T080000Z',
+          jam_id: 'E>F@20261201T080000Z',
           edge: 'E>F',
-          t_detect: '2026-11-20T09:00:00+01:00',
+          t_start: '2026-12-01T09:00:00+01:00',
+          t_detect: '2026-12-01T09:00:00+01:00',
+          t_clear: '2026-12-01T10:00:00+01:00',
         },
       ],
-      {
-        now,
-        featuredJamId: 'A>B@20261202T090400Z',
-        featuredTDetect: '2026-12-02T10:04:00+01:00',
-      },
+      at,
     );
-
-    const ab = marks.find((m) => m.edge === 'A>B');
-    const cd = marks.find((m) => m.edge === 'C>D');
-    expect(ab?.count).toBe(2);
-    expect(ab?.featured).toBe(true);
-    expect(ab?.jam_id).toBe('A>B@20261202T090400Z');
-    expect(ab?.label).toBe('Biggest jam · 2 Dec 10:04');
-    expect(cd?.count).toBe(1);
-    expect(cd?.featured).toBe(false);
-    expect(cd?.label).toBeNull();
-    expect(marks.some((m) => m.edge === 'E>F')).toBe(false);
+    expect(marks.map((m) => m.jam_id)).toEqual(['A>B@20261202T090400Z']);
+    expect(marks[0]!.featured).toBe(false);
+    expect(marks[0]!.label).toBeNull();
   });
 
-  it('uses most recent jam as click target when not featured', () => {
-    const now = new Date('2026-12-09T12:00:00+01:00');
-    const marks = buildBlownMarks(
-      [
-        {
-          jam_id: 'X>Y@20261201T100000Z',
-          edge: 'X>Y',
-          t_detect: '2026-12-01T11:00:00+01:00',
-        },
-        {
-          jam_id: 'X>Y@20261207T100000Z',
-          edge: 'X>Y',
-          t_detect: '2026-12-07T11:00:00+01:00',
-        },
-      ],
-      { now, featuredJamId: null },
+  it('noJamStatusLine uses real stats count', () => {
+    expect(noJamStatusLine(60)).toBe(
+      'No tram jam right now · 60 jams in the last 10 days',
     );
-    expect(marks).toHaveLength(1);
-    expect(marks[0]!.jam_id).toBe('X>Y@20261207T100000Z');
-    expect(marks[0]!.count).toBe(2);
+    expect(noJamStatusLine(null)).toBe('No tram jam right now');
   });
 
   it('lastPragueDays covers ten calendar days ending today', () => {

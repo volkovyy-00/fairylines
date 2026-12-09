@@ -48,7 +48,7 @@ export type BlockTarget =
   | { kind: 'stop_area'; key: string };
 export type Selection = { kind: 'jam'; id: string } | { kind: 'stop'; id: string } | null;
 
-/** LIVE history bulbs: one per segment that jammed recently (size = count). */
+/** REPLAY bulbs: jams active at the replayed time (LIVE uses open detector jams only). */
 export interface BlownBulbMark {
   jam_id: string;
   edge: string;
@@ -86,7 +86,7 @@ export interface MapApi {
   topology(): Topology | null;
   setVehicles(frame: VehicleFrame, opts: { slideMs: number }): void;
   setJams(jams: MapJam[]): void;
-  /** LIVE: last-N-days blown bulbs on segments; [] clears. Hidden in REPLAY by caller. */
+  /** REPLAY: bulbs for jams open at replayed time; [] clears (LIVE leaves empty). */
   setBlownBulbs(marks: BlownBulbMark[]): void;
   setSnowdrift(input: SnowdriftInput | null): void;
   setBlock(target: BlockTarget | null): void;

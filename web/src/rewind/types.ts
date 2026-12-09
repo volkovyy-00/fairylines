@@ -14,7 +14,8 @@ export type AnomalyJam = {
   to_name: string;
   t_start: string;
   t_detect: string;
-  t_clear: string | null;
+  /** ISO string or epoch seconds (API may emit either). */
+  t_clear: string | number | null;
   n_queued: number;
   lines: string[];
   severity: 'minor' | 'major' | 'critical';
@@ -77,7 +78,8 @@ export type IncidentFile = {
   lon: number;
   t_start: string;
   t_detect: string;
-  t_clear: string | null;
+  /** ISO string or epoch seconds (API may emit either). */
+  t_clear: string | number | null;
   severity: { level: 'minor' | 'major' | 'critical'; score: number };
   part_of: string | null;
   area: { name: string; key: string } | null;

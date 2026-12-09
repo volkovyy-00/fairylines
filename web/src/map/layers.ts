@@ -122,7 +122,7 @@ export function addFairySourcesAndLayers(map: MlMap): void {
   L('fl-jam-bulb', SRC.jamBulbs, 'circle', paint('jamBulb'), {
     filter: ['==', ['get', 'kind'], 'jam'],
   });
-  // LIVE history: red/white blown bulbs (size = segment jam count).
+  // REPLAY: red/white bulbs for jams open at the replayed clock.
   L('fl-blown-halo', SRC.blownBulbs, 'circle', {
     'circle-radius': [
       'interpolate',
