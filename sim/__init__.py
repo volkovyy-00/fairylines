@@ -7,6 +7,9 @@ from typing import Any
 
 # name -> submodule that will define it (L2 / L3). Attribute load is deferred
 # so `import sim` works before those modules merge.
+# StopTimes also exposes trip_ids (list of trip ids for the service date):
+# coordinator ruling in notes.md Decisions — not in frozen module-interfaces.md;
+# L3 duck-types it. Loaded with StopTimes from sim.timetable.
 _EXPORTS: dict[str, str] = {
     "StopTimes": "sim.timetable",
     "load_stop_times": "sim.timetable",
