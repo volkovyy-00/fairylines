@@ -54,6 +54,17 @@ export type Selection =
   | { kind: 'stop'; id: string }
   | null;
 
+/** LIVE history bulbs aggregated by segment (size = jam count). */
+export interface BlownBulbMark {
+  jam_id: string;
+  edge: string;
+  count: number;
+  featured?: boolean;
+  label?: string | null;
+  lat?: number;
+  lon?: number;
+}
+
 export interface MapEvents {
   ready: undefined;
   unavailable: { reason: string };
@@ -80,6 +91,7 @@ export interface MapApi {
   topology(): Topology | null;
   setVehicles(frame: VehicleFrame, opts: { slideMs: number }): void;
   setJams(jams: MapJam[]): void;
+  setBlownBulbs(marks: BlownBulbMark[]): void;
   setSnowdrift(input: SnowdriftInput | null): void;
   setBlock(target: BlockTarget | null): void;
   setSelection(sel: Selection): void;

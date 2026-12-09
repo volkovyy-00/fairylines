@@ -9,6 +9,7 @@ import { Protocol } from 'pmtiles';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type {
   BlockTarget,
+  BlownBulbMark,
   Bounds,
   DataMode,
   LatLon,
@@ -126,10 +127,13 @@ export function createMap(
   let slideOff = false; // fps fallback: jump without slide
   let pulseOff = false;
   let jamPulseRaf = 0;
+  let blownPulseRaf = 0;
   let slideRaf = 0;
   let fpsRaf = 0;
   let slides = new Map<string, SlideState>();
   let lastJams: MapJam[] = [];
+  let lastBlown: BlownBulbMark[] = [];
+  let lastBlownPts: { jam_id: string; lat: number; lon: number; featured: boolean }[] = [];
   let lastSnow: SnowdriftInput | null = null;
   let lastBlock: BlockTarget | null = null;
   let lastSel: Selection = null;
@@ -313,6 +317,25 @@ export function createMap(
         }
       }
 
+      // (2b) LIVE blown history bulbs within 20 px → open that jam's replay
+      const blownHit = map.queryRenderedFeatures([px, py], {
+        layers: ['fl-blown-bulb', 'fl-blown-halo', 'fl-blown-label'],
+      });
+      for (const f of blownHit) {
+        const jam_id = f.properties?.jam_id as string | undefined;
+        if (jam_id) {
+          emit('tap-jam', { jam_id });
+          return;
+        }
+      }
+      for (const b of lastBlownPts) {
+        const p = map.project(toLngLat(b.lat, b.lon));
+        if (Math.hypot(p.x - px, p.y - py) <= TAP_STOP) {
+          emit('tap-jam', { jam_id: b.jam_id });
+          return;
+        }
+      }
+
       // (3) bare wire within 10 px
       const wireHit = map.queryRenderedFeatures(
         [
@@ -475,6 +498,57 @@ export function createMap(
       if (any) slideRaf = requestAnimationFrame(tick);
     };
     slideRaf = requestAnimationFrame(tick);
+  }
+
+  function setBlownBulbs(marks: BlownBulbMark[]): void {
+    runOrQueue(() => {
+      if (!map) return;
+      lastBlown = marks;
+      const feats: Feature[] = [];
+      const pts: { jam_id: string; lat: number; lon: number; featured: boolean }[] = [];
+      for (const m of marks) {
+        const edge = edgeById.get(m.edge);
+        let lat: number | null = null;
+        let lon: number | null = null;
+        if (edge && edge.geom.length >= 1) {
+          [lat, lon] = midpoint(edge.geom);
+        } else if (
+          typeof m.lat === 'number' &&
+          typeof m.lon === 'number' &&
+          Number.isFinite(m.lat) &&
+          Number.isFinite(m.lon)
+        ) {
+          lat = m.lat;
+          lon = m.lon;
+        } else {
+          continue;
+        }
+        const featured = m.featured ? 1 : 0;
+        feats.push({
+          type: 'Feature',
+          id: `blown:${m.edge}`,
+          properties: {
+            id: `blown:${m.edge}`,
+            jam_id: m.jam_id,
+            edge: m.edge,
+            count: Math.max(1, Math.round(m.count)),
+            featured,
+            label: m.label ?? '',
+            kind: 'blown',
+          },
+          geometry: { type: 'Point', coordinates: toLngLat(lat, lon) },
+        });
+        pts.push({ jam_id: m.jam_id, lat, lon, featured: Boolean(m.featured) });
+      }
+      lastBlownPts = pts;
+      setSourceData(map, SRC.blownBulbs, { type: 'FeatureCollection', features: feats });
+      if (pts.some((p) => p.featured) && !reducedMotion && !pulseOff) {
+        startBlownPulse();
+      } else {
+        cancelAnimationFrame(blownPulseRaf);
+        setBlownFeaturedOpacity(1);
+      }
+    });
   }
 
   function setJams(jams: MapJam[]): void {
@@ -698,12 +772,53 @@ export function createMap(
     jamPulseRaf = requestAnimationFrame(tick);
   }
 
+  function startBlownPulse(): void {
+    cancelAnimationFrame(blownPulseRaf);
+    if (!map || reducedMotion || pulseOff) {
+      setBlownFeaturedOpacity(1);
+      return;
+    }
+    const t0 = performance.now();
+    const period = tokens.light.jamPulseMs;
+    const tick = () => {
+      if (destroyed || !map || pulseOff || reducedMotion) return;
+      if (!lastBlownPts.some((p) => p.featured)) {
+        setBlownFeaturedOpacity(1);
+        return;
+      }
+      const t = (performance.now() - t0) / period;
+      const o = 0.7 + 0.3 * (0.5 + 0.5 * Math.sin(t * Math.PI * 2));
+      setBlownFeaturedOpacity(o);
+      blownPulseRaf = requestAnimationFrame(tick);
+    };
+    blownPulseRaf = requestAnimationFrame(tick);
+  }
+
   function setJamOpacity(o: number): void {
     if (!map) return;
     if (map.getLayer('fl-jam-glow')) map.setPaintProperty('fl-jam-glow', 'line-opacity', o * 0.62);
     if (map.getLayer('fl-jam-wire')) map.setPaintProperty('fl-jam-wire', 'line-opacity', o);
     if (map.getLayer('fl-jam-bulb')) map.setPaintProperty('fl-jam-bulb', 'circle-opacity', o);
     if (map.getLayer('fl-jam-halo')) map.setPaintProperty('fl-jam-halo', 'circle-opacity', o * 0.75);
+  }
+
+  /** Pulse only the featured blown bulb + its label; other blown bulbs stay steady. */
+  function setBlownFeaturedOpacity(o: number): void {
+    if (!map) return;
+    const isFeat: unknown = ['==', ['to-number', ['get', 'featured']], 1];
+    const bulbOp: unknown = ['case', isFeat, o, 1];
+    const haloOp: unknown = ['case', isFeat, Math.min(0.7, o * 0.55), 0.28];
+    // Keep the featured label readable while it pulses.
+    const labelOp: unknown = ['case', isFeat, Math.max(0.85, o), 0];
+    if (map.getLayer('fl-blown-bulb')) {
+      map.setPaintProperty('fl-blown-bulb', 'circle-opacity', bulbOp as never);
+    }
+    if (map.getLayer('fl-blown-halo')) {
+      map.setPaintProperty('fl-blown-halo', 'circle-opacity', haloOp as never);
+    }
+    if (map.getLayer('fl-blown-label')) {
+      map.setPaintProperty('fl-blown-label', 'text-opacity', labelOp as never);
+    }
   }
 
   function applyTramDim(on: boolean): void {
@@ -759,13 +874,17 @@ export function createMap(
   function pauseInternal(): void {
     cancelAnimationFrame(slideRaf);
     cancelAnimationFrame(jamPulseRaf);
+    cancelAnimationFrame(blownPulseRaf);
     cancelAnimationFrame(fpsRaf);
     map?.stop();
   }
 
   function resumeInternal(): void {
     if (!ready) return;
-    if (!reducedMotion && !pulseOff) startJamPulse();
+    if (!reducedMotion && !pulseOff) {
+      startJamPulse();
+      if (lastBlownPts.some((p) => p.featured)) startBlownPulse();
+    }
     startFpsWatch();
     startSlideLoop();
     // re-apply snow if cleared by reduced motion flip
@@ -789,6 +908,7 @@ export function createMap(
     topology: () => publicTopo,
     setVehicles,
     setJams,
+    setBlownBulbs,
     setSnowdrift,
     setBlock,
     setSelection,
@@ -809,6 +929,8 @@ export function createMap(
         if (on) {
           pulseOff = true;
           setJamOpacity(1);
+          setBlownFeaturedOpacity(1);
+          cancelAnimationFrame(blownPulseRaf);
           if (lastSnow) {
             setSourceData(map, SRC.snow, { type: 'FeatureCollection', features: [] });
             setSourceData(map, SRC.queue, { type: 'FeatureCollection', features: [] });
@@ -817,6 +939,7 @@ export function createMap(
         } else {
           pulseOff = false;
           startJamPulse();
+          if (lastBlownPts.some((p) => p.featured)) startBlownPulse();
           if (lastSnow) setSnowdrift(lastSnow);
         }
       });
@@ -883,6 +1006,7 @@ export function createMap(
 
   void lastBlock;
   void lastSel;
+  void lastBlown;
 
   return api;
 }

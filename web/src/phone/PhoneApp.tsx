@@ -32,6 +32,7 @@ import {
   blockConsentLabel,
   type PendingBlock,
 } from './blockConsent';
+import { buildBlownMarks, type BlownMark } from './blownMarks';
 import { fmtDMon, fmtHm, isOpenJam, toCompactMark } from './format';
 import { buildCard } from './incident/cardCopy';
 import { IncidentCard } from './incident/IncidentCard';
@@ -57,6 +58,7 @@ import type {
   AreaJamDot,
   ClosureResponse,
   HistoryIndex,
+  HistoryJamMark,
   JamFile,
   LiveFile,
   LiveIncidents,
@@ -113,8 +115,10 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const [stats, setStats] = useState<Stats | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [history, setHistory] = useState<HistoryIndex | null>(null);
+  const [todayJams, setTodayJams] = useState<HistoryJamMark[]>([]);
   const [areaMarks, setAreaMarks] = useState<AreaJamDot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const blownByIdRef = useRef<Map<string, BlownMark>>(new Map());
   const [jamFile, setJamFile] = useState<JamFile | null>(null);
   const [ownerFile, setOwnerFile] = useState<JamFile | null>(null);
   const [featuredFile, setFeaturedFile] = useState<JamFile | null>(null);
@@ -235,6 +239,27 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
         offerBlock({ kind: 'edge', key: edge }, map);
       }),
       map.on('tap-jam', ({ jam_id }) => {
+        const liveOpen = incidentsRef.current?.jams.find(
+          (j) => j.jam_id === jam_id && isOpenJam(j.state),
+        );
+        if (liveOpen) {
+          selectJam(jam_id, map);
+          return;
+        }
+        const mark = blownByIdRef.current.get(jam_id);
+        if (mark) {
+          setPendingBlock(null);
+          setClock({
+            t: toCompactMark(new Date(mark.t_detect)),
+            jam: mark.jam_id,
+            x: speedOf(clockRef.current),
+            block: null,
+            min: null,
+          });
+          setSelectedId(mark.jam_id);
+          setHeight('half');
+          return;
+        }
         selectJam(jam_id, map);
       }),
       map.on('tap-empty', () => {
@@ -307,8 +332,10 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
           });
         }
       }
+      let todayRows: HistoryJamMark[] = [];
       try {
         const day = await fetchAnomalies(pragueToday());
+        todayRows = day.jams;
         for (const j of day.jams) {
           if (!marks.some((m) => m.jam_id === j.jam_id)) {
             marks.push({
@@ -321,12 +348,61 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       } catch {
         /* today optional */
       }
-      if (!cancelled) setAreaMarks(marks);
+      if (!cancelled) {
+        setAreaMarks(marks);
+        setTodayJams(todayRows);
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [history]);
+
+  const blownMarks = useMemo(
+    () =>
+      buildBlownMarks(
+        [...(history?.jams ?? []), ...todayJams],
+        {
+          featuredJamId: stats?.featured_jam_id ?? null,
+          featuredTDetect: featuredFile?.t_detect ?? null,
+          featuredLat: featuredFile?.lat ?? null,
+          featuredLon: featuredFile?.lon ?? null,
+        },
+      ),
+    [
+      history,
+      todayJams,
+      stats?.featured_jam_id,
+      featuredFile?.t_detect,
+      featuredFile?.lat,
+      featuredFile?.lon,
+    ],
+  );
+
+  useEffect(() => {
+    blownByIdRef.current = new Map(blownMarks.map((m) => [m.jam_id, m]));
+  }, [blownMarks]);
+
+  // LIVE only: feed last-10-days blown bulbs; clear in REPLAY / WHAT-IF.
+  useEffect(() => {
+    const map = mapApi ?? mapRef.current;
+    if (!map) return;
+    if (replay || blocking) {
+      map.setBlownBulbs([]);
+      return;
+    }
+    map.setBlownBulbs(
+      blownMarks.map((m) => ({
+        jam_id: m.jam_id,
+        edge: m.edge,
+        count: m.count,
+        featured: m.featured,
+        label: m.label,
+        lat: m.lat,
+        lon: m.lon,
+      })),
+    );
+  }, [blownMarks, replay, blocking, mapApi]);
 
   useEffect(() => {
     if (clockState.jam) {
@@ -619,6 +695,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     map.setSelection(null);
     map.setTramDim(false);
     map.setDataMode('LIVE');
+    // blown bulbs re-applied by LIVE effect once replay clears
   }, [rewind]);
 
   const pinnedPreset =
