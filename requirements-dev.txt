@@ -1,0 +1,6 @@
+# Test pins (not read by Render). pytest pinned in components.md 7.1;
+# jsonschema / PyYAML / httpx versions chosen from what resolves with the runtime set.
+pytest==9.2.0
+jsonschema==4.25.1
+PyYAML==6.0.3
+httpx==0.29.0

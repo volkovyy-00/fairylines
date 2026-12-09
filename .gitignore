@@ -1,3 +1,10 @@
 # Secrets: never commit
 .env
 .DS_Store
+
+# Local envs and build outputs
+.venv/
+node_modules/
+web/dist/
+__pycache__/
+.pytest_cache/
