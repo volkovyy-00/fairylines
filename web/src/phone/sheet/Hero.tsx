@@ -9,9 +9,40 @@ export function Hero(props: {
   openCount: number;
   /** When set, counter is replay (never "trams live"). */
   tramLabel?: string | null;
+  /** REPLAY jam hero: stop names + badges + OBSERVED · n trams stuck. */
+  observed?: boolean;
 }) {
-  const { jam, liveTs, tramsNow, openCount, tramLabel } = props;
+  const { jam, liveTs, tramsNow, openCount, tramLabel, observed } = props;
   const countLabel = tramLabel ?? 'trams live';
+
+  if (observed && jam) {
+    return (
+      <div className="fl-hero">
+        <div className="fl-hero-row">
+          <div>
+            <h2 className="fl-headline">
+              {jam.from_name} → {jam.to_name}
+            </h2>
+            <p className="fl-badge-line">
+              {jam.lines.map((l) => (
+                <span key={l} className="fl-line-chip">
+                  {l}
+                </span>
+              ))}
+              <span> · {jam.severity}</span>
+            </p>
+            <p className="fl-muted">
+              OBSERVED · {jam.n_queued} trams stuck
+            </p>
+          </div>
+          <div className="fl-hero-num-wrap">
+            <div className="fl-hero-num">{jam.n_queued}</div>
+            <div className="fl-muted">trams queued</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!jam || jam.state === 'CLEARED') {
     return (

@@ -1,10 +1,16 @@
 /**
  * Sole reader/writer of page-URL keys: t, jam, x, block, min
  * (contracts/conventions.md "Page URL keys").
+ *
+ * App mode is derived only from this clock (single source of truth):
+ * WHAT-IF if `block` is set, else REPLAY if `t` is set, else LIVE.
  */
 
 export type ReplaySpeed = 1 | 10 | 60;
 export type BlockMinutes = 10 | 20 | 30 | 60;
+
+/** UI mode derived from ClockState — never invent a parallel flag. */
+export type AppMode = 'LIVE' | 'REPLAY' | 'WHAT-IF';
 
 export type ClockState = {
   /** Replay mark: YYYYMMDDTHHMM or snapped YYYYMMDDTHHMMSS; null = LIVE. */
@@ -79,6 +85,18 @@ export function readClock(search: string = window.location.search): ClockState {
   return readSearch(search);
 }
 
+/** Single source of truth for LIVE | REPLAY | WHAT-IF from URL clock keys. */
+export function appMode(state: ClockState): AppMode {
+  if (state.block != null) return 'WHAT-IF';
+  if (state.t != null) return 'REPLAY';
+  return 'LIVE';
+}
+
+/** Empty clock: no t / jam / x / block / min. */
+export function liveClockState(): ClockState {
+  return { t: null, jam: null, x: null, block: null, min: null };
+}
+
 function buildSearch(state: ClockState): string {
   const parts: string[] = [];
   // block links never set t (conventions.md); if both present, prefer what state holds.
@@ -117,6 +135,14 @@ export function writeClock(patch: ClockPatch, opts: WriteClockOpts = {}): ClockS
   }
   notify(next);
   return next;
+}
+
+/**
+ * "Back to live": drop every page-URL key (t, jam, x, block, min).
+ * Callers still clear sheet/map overlays (MODELLED, forecast, jam ring, card).
+ */
+export function clearToLive(opts: WriteClockOpts = {}): ClockState {
+  return writeClock(liveClockState(), opts);
 }
 
 function notify(state: ClockState): void {

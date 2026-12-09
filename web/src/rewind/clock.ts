@@ -4,6 +4,7 @@
  */
 
 import {
+  clearToLive,
   readClock,
   subscribeClock,
   writeClock,
@@ -19,7 +20,10 @@ export type ClockApi = {
   get(): DataClockState;
   set(patch: Partial<DataClockState>): void;
   subscribe(listener: (state: DataClockState) => void): () => void;
-  /** Remove `t` (and jam) so the app returns to LIVE. */
+  /**
+   * Return to LIVE: clear t, jam, x, block, min (L9 back-to-live contract).
+   * Mode handoff only — sheet/map overlays stay L9's job.
+   */
   clearReplay(): void;
 };
 
@@ -31,7 +35,7 @@ export const pageClock: ClockApi = {
   },
   subscribe: (listener) => subscribeClock(listener),
   clearReplay: () => {
-    writeClock({ t: null, jam: null });
+    clearToLive();
   },
 };
 

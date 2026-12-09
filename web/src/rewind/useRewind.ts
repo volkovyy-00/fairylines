@@ -53,6 +53,7 @@ export type UseRewindResult = {
 /**
  * Drives REPLAY from L1 clock + history/chunks. L9 mounts this with map + clock.
  * Never writes event facts; gaps come from the API (kickoff 3.12).
+ * Chunk fetches run only while `t` is set (REPLAY) — never in LIVE.
  */
 export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
   const [index, setIndex] = useState<HistoryIndex | null>(null);
@@ -68,10 +69,14 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
 
   const playerRef = useRef<RewindPlayer | null>(null);
   const draggingRef = useRef(false);
+  /** True while applyFrame is writing the clock — skip seek-echo. */
+  const fromFrameRef = useRef(false);
   const speedRef = useRef<ReplaySpeed>(1);
   const mapRef = useRef(map);
   mapRef.current = map;
   speedRef.current = speed;
+
+  const inReplay = clockT != null;
 
   const pushVehicles = useEffectEvent((list: ReplayVehicle[], ms: number) => {
     const m = mapRef.current;
@@ -96,19 +101,30 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
     );
   });
 
+  const destroyPlayer = useEffectEvent(() => {
+    playerRef.current?.destroy();
+    playerRef.current = null;
+  });
+
   const applyFrame = useEffectEvent((frame: PlayerFrame) => {
     setValueMs(frame.ms);
     setHonesty(frame.honesty);
     setVehicles(frame.vehicles);
     if (!draggingRef.current) {
+      fromFrameRef.current = true;
       clock.set({ t: toCompactMark(frame.ms, true) });
+      fromFrameRef.current = false;
     }
     pushVehicles(frame.vehicles, frame.ms);
   });
 
   const goLive = useEffectEvent(() => {
     setPlaying(false);
-    playerRef.current?.pause();
+    destroyPlayer();
+    setVehicles([]);
+    setHonesty(null);
+    setValueMs(0);
+    setSelectedDay(null);
     clock.clearReplay();
     mapRef.current?.setDataMode('LIVE');
   });
@@ -137,7 +153,10 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
       if (t == null) {
         setSelectedDay(null);
         setPlaying(false);
-        playerRef.current?.pause();
+        setVehicles([]);
+        setHonesty(null);
+        setValueMs(0);
+        destroyPlayer();
         return;
       }
       const ms = parseCompactT(t);
@@ -170,6 +189,13 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
       setValueMs(target);
       const h = honestyForMoment(target, index.first_ts, index.gaps);
       setHonesty(h.text);
+      // Featured tap / URL t change must move the player (Play must not start on first_ts).
+      if (!fromFrameRef.current && !draggingRef.current && playerRef.current) {
+        const cur = playerRef.current.timeMs;
+        if (!Number.isFinite(cur) || Math.abs(cur - target) >= 10_000) {
+          void playerRef.current.seek(target);
+        }
+      }
     };
 
     const state = clock.get();
@@ -195,10 +221,19 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
     };
   }, [selectedDay]);
 
+  // Create player only in REPLAY. LIVE must not seek/fetch chunks.
+  // Depend on inReplay (boolean), not clockT — playback updates t every frame.
   useEffect(() => {
-    if (!index) return;
-    const startMs = valueMs || parseIsoMs(index.first_ts);
-    playerRef.current?.destroy();
+    if (!index || !inReplay) {
+      destroyPlayer();
+      return;
+    }
+    const tNow = clock.get().t;
+    const fromClock = tNow ? parseCompactT(tNow) : null;
+    const startMs =
+      fromClock != null && Number.isFinite(fromClock)
+        ? snapTo10s(fromClock)
+        : parseIsoMs(index.first_ts);
     const player = new RewindPlayer(startMs, {
       firstTs: index.first_ts,
       lastTs: index.last_ts,
@@ -213,25 +248,25 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
       player.destroy();
       if (playerRef.current === player) playerRef.current = null;
     };
-  }, [index]);
+  }, [index, inReplay, clock]);
 
   useEffect(() => {
     playerRef.current?.setSpeed(speed);
     // Re-push so map slideMs / paint pick up the new speed immediately (play or pause).
-    if (map && (vehicles.length > 0 || honesty != null)) {
+    if (map && inReplay && (vehicles.length > 0 || honesty != null)) {
       pushVehicles(vehicles, valueMs);
     }
-  }, [speed, map]);
+  }, [speed, map, inReplay]);
 
   // Map may finish init after the first seek — push the current frame once it exists.
   useEffect(() => {
-    if (!map || clockT == null) return;
+    if (!map || !inReplay) return;
     pushVehicles(vehicles, valueMs);
-  }, [map, clockT]);
+  }, [map, inReplay]);
 
   useEffect(() => {
-    if (!index) return;
-    playerRef.current?.setGaps(index.gaps, index.first_ts, index.last_ts);
+    if (!index || !playerRef.current) return;
+    playerRef.current.setGaps(index.gaps, index.first_ts, index.last_ts);
   }, [index]);
 
   const selectDay = (day: string) => {
@@ -245,6 +280,7 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
       ms = skipped;
     }
     setSelectedDay(day);
+    // Clear jam so L9 drops card / Snowdrift / ring (addendum E).
     clock.set({ t: toCompactMark(snapTo5Min(ms)), jam: null });
     void playerRef.current?.seek(ms);
   };
@@ -321,7 +357,7 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
     setSpeedState(s);
     clock.set({ x: s });
     playerRef.current?.setSpeed(s);
-    pushVehicles(vehicles, valueMs);
+    if (inReplay) pushVehicles(vehicles, valueMs);
   };
 
   const badge =

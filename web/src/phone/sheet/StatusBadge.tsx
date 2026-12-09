@@ -1,27 +1,44 @@
-import { fmtDMon, fmtHm } from '../format';
+import type { AppMode } from '../../data/clock';
+import { fmtDMon, fmtHm, fmtReplayMark } from '../format';
+
+/** Pure status-line text — tested without a DOM. */
+export function statusBadgeText(props: {
+  mode: AppMode;
+  ageS: number | null;
+  replayTs?: string | null;
+  speed?: 1 | 10 | 60;
+}): string {
+  const { mode, ageS, replayTs, speed = 1 } = props;
+  if (mode === 'LIVE') {
+    const n = ageS ?? 0;
+    return n >= 40 ? `last update ${n} s ago` : `LIVE · ${n} s ago`;
+  }
+  if (mode === 'WHAT-IF') return 'WHAT-IF · simulation';
+  const fromMark = replayTs ? fmtReplayMark(replayTs) : null;
+  if (fromMark) return `REPLAY · ${fromMark.day} ${fromMark.hm} · ${speed}×`;
+  if (replayTs) return `REPLAY · ${fmtDMon(replayTs)} ${fmtHm(replayTs)} · ${speed}×`;
+  return `REPLAY · ${speed}×`;
+}
 
 export function StatusBadge(props: {
-  mode: 'LIVE' | 'REPLAY';
+  mode: AppMode;
   /** Seconds since last good live poll */
   ageS: number | null;
-  /** Replay moment ISO or compact */
+  /**
+   * Replayed moment: ISO string or compact URL `t` (YYYYMMDDTHHMM[SS]).
+   * Never pass live wall-clock / feed `ts` here.
+   */
   replayTs?: string | null;
   speed?: 1 | 10 | 60;
   modelled?: boolean;
 }) {
   const { mode, ageS, replayTs, speed = 1, modelled } = props;
-  let text: string;
-  if (mode === 'LIVE') {
-    const n = ageS ?? 0;
-    text = n >= 40 ? `last update ${n} s ago` : `LIVE · ${n} s ago`;
-  } else {
-    const day = replayTs ? fmtDMon(replayTs) : '';
-    const hm = replayTs ? fmtHm(replayTs) : '';
-    text = `REPLAY · ${day} ${hm} · ${speed}×`;
-  }
+  const text = statusBadgeText({ mode, ageS, replayTs, speed });
+  const className =
+    mode === 'LIVE' ? 'fl-live' : mode === 'WHAT-IF' ? 'fl-whatif' : 'fl-replay';
   return (
     <div className="fl-status-badge" role="status">
-      <span className={mode === 'LIVE' ? 'fl-live' : 'fl-replay'}>
+      <span className={className}>
         {mode === 'LIVE' ? <span className="fl-live-dot" aria-hidden /> : null}
         {text}
       </span>
