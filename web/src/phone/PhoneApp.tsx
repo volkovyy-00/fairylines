@@ -1,0 +1,664 @@
+/**
+ * 7.9 Phone screen. Mounted from App.tsx named slots.
+ * Uses web/src/data/clock.ts for URL keys; mounts L10 rewind slots when provided.
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { DEMO_STOP } from '../config';
+import type { ClockState } from '../data/clock';
+import {
+  fetchAnomalies,
+  fetchClosure,
+  fetchHistoryIndex,
+  fetchIncident,
+  fetchLiveFile,
+  fetchLiveIncidents,
+  fetchPresets,
+  fetchStats,
+} from './api';
+import { fmtDMon, isOpenJam, toCompactMark } from './format';
+import { buildCard } from './incident/cardCopy';
+import { IncidentCard } from './incident/IncidentCard';
+import {
+  applyLaunchFrame,
+  buildVehicleFrame,
+  forecastToSnowdrift,
+  jamFileToMapJam,
+  liveToMapJams,
+  sheetPadding,
+} from './mapBridge';
+import type { CreateMap, MapApi } from './mapTypes';
+import { About } from './sheet/About';
+import { ClosureSheet } from './sheet/ClosureSheet';
+import { CountersRow } from './sheet/CountersRow';
+import { Hero, OtherJamRow } from './sheet/Hero';
+import { JamsHereSince } from './sheet/JamsHereSince';
+import { Sheet } from './sheet/Sheet';
+import { SnowdriftRow } from './sheet/SnowdriftRow';
+import { StatusBadge } from './sheet/StatusBadge';
+import type {
+  AreaJamDot,
+  ClosureResponse,
+  HistoryIndex,
+  JamFile,
+  LiveFile,
+  LiveIncidents,
+  LiveJam,
+  Preset,
+  SheetHeight,
+  Stats,
+} from './types';
+import { PINNED_PRESET_ID, WEBGL2_FALLBACK } from './types';
+import { useClock } from './useClock';
+import { isTram } from './vehicleState';
+
+export interface PhoneAppProps {
+  /** Map factory from web/src/map (stub at M0, real at 7.8). */
+  createMap: CreateMap;
+  /** L10 rewinder Full-sheet slot (doors + whole-recording track). */
+  rewindFull?: ReactNode;
+  /** L10 Time-of-day + Play for REPLAY Half sheet. */
+  rewindHalf?: ReactNode;
+}
+
+function sheetPx(height: SheetHeight, tallHalf: boolean): number {
+  if (typeof window === 'undefined') return 400;
+  const vh = window.innerHeight;
+  if (height === 'peek') return 132;
+  if (height === 'full') return Math.round(vh * 0.88);
+  return Math.round(vh * (tallHalf ? 0.6 : 0.48));
+}
+
+function pragueToday(): string {
+  const t = new Date(Date.now() + 3600_000);
+  const y = t.getUTCFullYear();
+  const m = String(t.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(t.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function speedOf(c: ClockState): 1 | 10 | 60 {
+  return c.x ?? 1;
+}
+
+export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
+  const { state: clockState, set: setClock } = useClock();
+  const mapEl = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<MapApi | null>(null);
+  const launched = useRef(false);
+  const closureCache = useRef<Map<string, ClosureResponse>>(new Map());
+  const incidentsRef = useRef<LiveIncidents | null>(null);
+
+  const [webglOk, setWebglOk] = useState(true);
+  const [height, setHeight] = useState<SheetHeight>('peek');
+  const [incidents, setIncidents] = useState<LiveIncidents | null>(null);
+  const [live, setLive] = useState<LiveFile | null>(null);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [history, setHistory] = useState<HistoryIndex | null>(null);
+  const [areaMarks, setAreaMarks] = useState<AreaJamDot[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [jamFile, setJamFile] = useState<JamFile | null>(null);
+  const [ownerFile, setOwnerFile] = useState<JamFile | null>(null);
+  const [featuredFile, setFeaturedFile] = useState<JamFile | null>(null);
+  const [closure, setClosure] = useState<ClosureResponse | null>(null);
+  const [sliderMin, setSliderMin] = useState(0);
+  const [ageS, setAgeS] = useState(0);
+  const [nowTick, setNowTick] = useState(0);
+
+  const replay = clockState.t != null;
+  const blocking = clockState.block != null;
+  const tallHalf = blocking || replay;
+
+  useEffect(() => {
+    incidentsRef.current = incidents;
+  }, [incidents]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const selectJam = useCallback(
+    (jamId: string, map?: MapApi | null) => {
+      setSelectedId(jamId);
+      setClock({ jam: jamId, block: null, min: null });
+      setHeight('half');
+      const m = map ?? mapRef.current;
+      const jam = incidentsRef.current?.jams.find((j) => j.jam_id === jamId);
+      if (m && jam) {
+        m.setSelection({ kind: 'jam', id: jamId });
+        m.fitBounds(
+          {
+            sw: { lat: jam.lat - 0.002, lon: jam.lon - 0.003 },
+            ne: { lat: jam.lat + 0.002, lon: jam.lon + 0.003 },
+          },
+          sheetPadding(sheetPx('half', true)),
+        );
+      }
+    },
+    [setClock],
+  );
+
+  // Map bootstrap
+  useEffect(() => {
+    const el = mapEl.current;
+    if (!el) return;
+    let map: MapApi;
+    try {
+      map = createMap(el, { mode: 'phone', pixelRatioCap: 2 });
+    } catch {
+      setWebglOk(false);
+      return;
+    }
+    mapRef.current = map;
+    const unsubs = [
+      map.on('unavailable', () => setWebglOk(false)),
+      map.on('ready', () => {
+        /* launch frame waits for first incidents */
+      }),
+      map.on('tap-stop', ({ area_key }) => {
+        setClock({ block: area_key, min: 30, t: null, jam: null });
+        setHeight('half');
+      }),
+      map.on('tap-edge', ({ edge }) => {
+        setClock({ block: edge, min: 30, t: null, jam: null });
+        setHeight('half');
+      }),
+      map.on('tap-jam', ({ jam_id }) => {
+        selectJam(jam_id, map);
+      }),
+    ];
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    map.setReducedMotion(mq.matches);
+    const onMq = () => map.setReducedMotion(mq.matches);
+    mq.addEventListener('change', onMq);
+    return () => {
+      mq.removeEventListener('change', onMq);
+      unsubs.forEach((u) => u());
+      map.destroy();
+      mapRef.current = null;
+    };
+  }, [createMap, setClock, selectJam]);
+
+  // Polls
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const [inc, lf, st] = await Promise.all([
+          fetchLiveIncidents(),
+          fetchLiveFile(),
+          fetchStats(),
+        ]);
+        if (cancelled) return;
+        setIncidents(inc);
+        setLive(lf);
+        setStats(st);
+      } catch {
+        /* keep last good */
+      }
+    };
+    void poll();
+    const id = window.setInterval(poll, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  useEffect(() => {
+    void fetchPresets().then(setPresets).catch(() => undefined);
+    void fetchHistoryIndex()
+      .then(setHistory)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const marks: AreaJamDot[] = [];
+      if (history) {
+        for (const j of history.jams) {
+          marks.push({
+            jam_id: j.jam_id,
+            t_detect: j.t_detect,
+            area_name: j.area_name,
+          });
+        }
+      }
+      try {
+        const day = await fetchAnomalies(pragueToday());
+        for (const j of day.jams) {
+          if (!marks.some((m) => m.jam_id === j.jam_id)) {
+            marks.push({
+              jam_id: j.jam_id,
+              t_detect: j.t_detect,
+              area_name: j.area_name,
+            });
+          }
+        }
+      } catch {
+        /* today optional */
+      }
+      if (!cancelled) setAreaMarks(marks);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [history]);
+
+  useEffect(() => {
+    if (!incidents) return;
+    if (clockState.jam) {
+      setSelectedId(clockState.jam);
+      return;
+    }
+    if (selectedId) return;
+    const hero = incidents.jams.find((j) => isOpenJam(j.state));
+    if (hero) setSelectedId(hero.jam_id);
+  }, [incidents, clockState.jam, selectedId]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setJamFile(null);
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const file = await fetchIncident(selectedId);
+        if (cancelled) return;
+        setJamFile(file);
+        if (file.part_of) {
+          const owner = await fetchIncident(file.part_of);
+          if (!cancelled) setOwnerFile(owner);
+        } else setOwnerFile(null);
+      } catch {
+        /* keep */
+      }
+    };
+    void load();
+    const id = window.setInterval(load, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [selectedId]);
+
+  useEffect(() => {
+    const id = stats?.featured_jam_id;
+    if (!id) {
+      setFeaturedFile(null);
+      return;
+    }
+    void fetchIncident(id)
+      .then(setFeaturedFile)
+      .catch(() => setFeaturedFile(null));
+  }, [stats?.featured_jam_id]);
+
+  useEffect(() => {
+    const block = clockState.block;
+    const min = clockState.min ?? 30;
+    if (!block) {
+      setClosure(null);
+      mapRef.current?.setBlock(null);
+      mapRef.current?.setSnowdrift(null);
+      return;
+    }
+    const key = `${block}|${min}`;
+    const cached = closureCache.current.get(key);
+    const run = async () => {
+      try {
+        const body =
+          cached ??
+          (await fetchClosure('now', block, min).catch(async (e) => {
+            const status = (e as { status?: number }).status;
+            if (status === 429 || status === 503) {
+              const near = [...closureCache.current.entries()].find(([k]) =>
+                k.startsWith(`${block}|`),
+              );
+              if (near) return near[1];
+            }
+            throw e;
+          }));
+        closureCache.current.set(key, body);
+        setClosure(body);
+        const map = mapRef.current;
+        if (!map) return;
+        const target =
+          body.target_kind === 'stop_area'
+            ? ({ kind: 'stop_area' as const, key: block })
+            : ({ kind: 'edge' as const, key: block });
+        map.setBlock(target);
+        if (body.target_kind === 'stop_area') {
+          map.fitStop(block, sheetPadding(sheetPx('half', true)));
+        }
+      } catch {
+        /* leave prior */
+      }
+    };
+    void run();
+  }, [clockState.block, clockState.min]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !closure || !clockState.block) return;
+    const frame = closure.frames.find((f) => f.m === sliderMin) ?? closure.frames[0];
+    if (!frame) return;
+    const edges = frame.edges.map(([edge, held]) => ({
+      edge,
+      held,
+      plus_min: sliderMin <= 10 ? 10 : sliderMin <= 20 ? 20 : 30,
+    }));
+    map.setSnowdrift({
+      source: 'closure',
+      blocked_edges: closure.blocked_edges,
+      step: {
+        plus_min: sliderMin,
+        edges,
+        held: frame.held,
+        lines: frame.lines,
+      },
+      labels: [10, 20, 30]
+        .filter((p) => p <= sliderMin)
+        .map((p) => {
+          const f = closure.frames.find((x) => x.m === p);
+          return {
+            plus_min: p,
+            held: f?.held ?? 0,
+            edge: f?.edges[0]?.[0] ?? closure.blocked_edges[0]!,
+          };
+        }),
+    });
+  }, [closure, sliderMin, clockState.block]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !live || !incidents) return;
+    const mode = replay ? 'REPLAY' : 'LIVE';
+    map.setDataMode(mode);
+    map.setVehicles(buildVehicleFrame(live, incidents, mode), {
+      slideMs: mode === 'LIVE' ? 10_000 : 10_000 / speedOf(clockState),
+    });
+    if (!blocking) {
+      if (jamFile && jamFile.mode === 'replay' && selectedId === jamFile.jam_id) {
+        map.setJams([jamFileToMapJam(jamFile)]);
+        const fc = jamFile.forecasts.at(-1);
+        if (fc && stats?.featured_jam_id === jamFile.jam_id) {
+          map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
+        } else {
+          map.setSnowdrift(null);
+        }
+      } else {
+        map.setJams(liveToMapJams(incidents.jams));
+        if (jamFile) {
+          const fc = jamFile.forecasts.at(-1);
+          if (fc) map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
+          else map.setSnowdrift(null);
+        }
+      }
+    }
+    if (selectedId) map.setSelection({ kind: 'jam', id: selectedId });
+  }, [
+    live,
+    incidents,
+    jamFile,
+    selectedId,
+    replay,
+    clockState,
+    blocking,
+    stats?.featured_jam_id,
+  ]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !incidents || launched.current) return;
+    launched.current = true;
+    const featuredArea = featuredFile?.area?.name ?? featuredFile?.from_name ?? null;
+    applyLaunchFrame(
+      map,
+      incidents,
+      sheetPx(height, tallHalf),
+      DEMO_STOP,
+      featuredArea,
+    );
+  }, [incidents, featuredFile, height, tallHalf]);
+
+  useEffect(() => {
+    if (!live) return;
+    const age = Math.max(
+      0,
+      Math.floor((Date.now() - new Date(live.ts).getTime()) / 1000),
+    );
+    setAgeS(age);
+  }, [live, nowTick]);
+
+  const openJams = useMemo(
+    () => (incidents?.jams ?? []).filter((j) => isOpenJam(j.state)),
+    [incidents],
+  );
+  const hero: LiveJam | null = openJams[0] ?? null;
+  const selectedLive =
+    incidents?.jams.find((j) => j.jam_id === selectedId) ?? hero;
+  const otherOpen = openJams.filter((j) => j.jam_id !== (selectedLive?.jam_id ?? ''));
+
+  const tramsNow = useMemo(() => {
+    if (!live) return null;
+    return live.v.filter((v) => isTram(v.vehicle_id)).length;
+  }, [live]);
+
+  const pinnedPreset =
+    presets.find((p) => p.id === PINNED_PRESET_ID) ?? presets[0] ?? null;
+
+  const card = useMemo(() => {
+    if (!jamFile) return null;
+    return buildCard(jamFile, {
+      featuredJamId: stats?.featured_jam_id ?? null,
+      ownerFile,
+      ownerLive: jamFile.part_of
+        ? incidents?.jams.find((j) => j.jam_id === jamFile.part_of) ?? null
+        : null,
+      liveNQueued: selectedLive?.n_queued,
+    });
+  }, [jamFile, stats?.featured_jam_id, ownerFile, incidents, selectedLive]);
+
+  const showModelled = Boolean(closure) || Boolean(jamFile?.forecasts.length);
+
+  const replayFeatured = () => {
+    const id = stats?.featured_jam_id;
+    if (!id || !featuredFile) return;
+    const t = toCompactMark(new Date(featuredFile.t_detect));
+    setClock({ t, jam: id, x: 60, block: null, min: null });
+    setSelectedId(id);
+    setHeight('half');
+  };
+
+  const startPreset = (p: Preset) => {
+    setClock({ block: p.target, min: p.minutes, t: null, jam: null });
+    setHeight('half');
+    setSliderMin(0);
+  };
+
+  if (!webglOk) {
+    return (
+      <div className="fl-phone fl-no-webgl">
+        <p>{WEBGL2_FALLBACK}</p>
+      </div>
+    );
+  }
+
+  const pinned =
+    !blocking && pinnedPreset ? (
+      <button
+        type="button"
+        className="fl-pinned"
+        onClick={() => startPreset(pinnedPreset)}
+      >
+        <span>Block the track here: {pinnedPreset.label}</span>
+        <span className="fl-muted">
+          {pinnedPreset.trams_per_h} trams/h · {pinnedPreset.lines_n} lines
+        </span>
+      </button>
+    ) : null;
+
+  return (
+    <div className="fl-phone">
+      <div className="slot-hud" data-slot="hud">
+        <StatusBadge
+          mode={replay ? 'REPLAY' : 'LIVE'}
+          ageS={ageS}
+          replayTs={live?.ts}
+          speed={speedOf(clockState)}
+          modelled={showModelled}
+        />
+      </div>
+      <div ref={mapEl} className="fl-map slot-map" data-slot="map" aria-label="Map" />
+
+      <div className="slot-phone-host" data-slot="phone">
+        <Sheet
+          height={height}
+          tallHalf={tallHalf}
+          onHeight={setHeight}
+          pinned={height === 'peek' ? undefined : pinned}
+        >
+          {blocking && closure ? (
+            <ClosureSheet
+              label={
+                pinnedPreset && clockState.block === pinnedPreset.target
+                  ? pinnedPreset.label
+                  : (clockState.block ?? 'Block')
+              }
+              closure={closure}
+              blockMin={(clockState.min ?? 30) as 10 | 20 | 30 | 60}
+              sliderMin={sliderMin}
+              onBlockMin={(m) => setClock({ min: m })}
+              onSlider={setSliderMin}
+              onClear={() => {
+                setClock({ block: null, min: null });
+                setClosure(null);
+                mapRef.current?.setBlock(null);
+                mapRef.current?.setSnowdrift(null);
+              }}
+            />
+          ) : (
+            <>
+              {replay ? (
+                <button
+                  type="button"
+                  className="fl-jam-row"
+                  onClick={() => setClock({ t: null, jam: null, x: null })}
+                >
+                  Back to live
+                </button>
+              ) : null}
+
+              <Hero
+                jam={
+                  selectedLive && isOpenJam(selectedLive.state) ? selectedLive : hero
+                }
+                liveTs={incidents?.ts ?? null}
+                tramsNow={openJams.length === 0 ? tramsNow : null}
+                openCount={openJams.length}
+              />
+
+              {!replay &&
+                otherOpen.map((j) => (
+                  <OtherJamRow
+                    key={j.jam_id}
+                    jam={j}
+                    onSelect={(id) => selectJam(id)}
+                  />
+                ))}
+
+              {!replay && !hero && stats?.featured_jam_id && featuredFile ? (
+                <button
+                  type="button"
+                  className="fl-jam-row"
+                  onClick={replayFeatured}
+                >
+                  Replay {featuredFile.from_name} → {featuredFile.to_name} ·{' '}
+                  {fmtDMon(featuredFile.t_start)}
+                </button>
+              ) : null}
+
+              {selectedLive || jamFile ? (
+                <JamsHereSince
+                  areaName={
+                    jamFile?.area?.name ??
+                    selectedLive?.area_name ??
+                    jamFile?.from_name ??
+                    ''
+                  }
+                  firstTs={stats?.first_ts ?? history?.first_ts ?? null}
+                  marks={areaMarks}
+                  selectedJamId={selectedId}
+                  onSelect={(jamId, tDetect) => {
+                    setClock({
+                      t: toCompactMark(new Date(tDetect)),
+                      jam: jamId,
+                      x: speedOf(clockState),
+                      block: null,
+                      min: null,
+                    });
+                    setSelectedId(jamId);
+                    setHeight('half');
+                  }}
+                />
+              ) : null}
+
+              {replay ? (
+                <div className="slot-rewind-half" data-slot="rewind-half">
+                  {rewindHalf}
+                </div>
+              ) : null}
+
+              {!blocking && jamFile ? (
+                <SnowdriftRow
+                  forecast={jamFile.forecasts.at(-1) ?? null}
+                  observed={jamFile.observed.at(-1) ?? null}
+                  asofLabel={
+                    jamFile.mode === 'replay' &&
+                    stats?.featured_jam_id === jamFile.jam_id &&
+                    jamFile.forecasts.at(-1)
+                      ? `MODELLED · forecast as computed at ${jamFile.forecasts.at(-1)!.asof}`
+                      : null
+                  }
+                />
+              ) : null}
+
+              {card ? <IncidentCard card={card} /> : null}
+
+              {selectedLive || jamFile ? (
+                <button
+                  type="button"
+                  className="fl-jam-row"
+                  onClick={() => selectedId && selectJam(selectedId)}
+                >
+                  Show on map
+                </button>
+              ) : null}
+
+              {height === 'full' ? (
+                <>
+                  <div className="slot-rewind-full" data-slot="rewind-full">
+                    {rewindFull}
+                  </div>
+                  {stats ? <CountersRow stats={stats} /> : null}
+                  <About />
+                </>
+              ) : null}
+            </>
+          )}
+        </Sheet>
+      </div>
+    </div>
+  );
+}

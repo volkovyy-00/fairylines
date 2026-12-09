@@ -1,0 +1,162 @@
+/** Display helpers. Prague = UTC+1 in December (conventions.md). No event facts typed here. */
+
+const PRAGUE_OFFSET_MS = 60 * 60 * 1000;
+const MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export function parseTs(iso: string): Date {
+  return new Date(iso);
+}
+
+export function pragueParts(d: Date): {
+  y: number;
+  mo: number;
+  day: number;
+  h: number;
+  mi: number;
+  s: number;
+} {
+  const t = new Date(d.getTime() + PRAGUE_OFFSET_MS);
+  return {
+    y: t.getUTCFullYear(),
+    mo: t.getUTCMonth(),
+    day: t.getUTCDate(),
+    h: t.getUTCHours(),
+    mi: t.getUTCMinutes(),
+    s: t.getUTCSeconds(),
+  };
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+/** HH:MM Prague */
+export function fmtHm(isoOrDate: string | Date): string {
+  const d = typeof isoOrDate === 'string' ? parseTs(isoOrDate) : isoOrDate;
+  const p = pragueParts(d);
+  return `${pad2(p.h)}:${pad2(p.mi)}`;
+}
+
+/** HH:MM:SS Prague */
+export function fmtHms(isoOrDate: string | Date): string {
+  const d = typeof isoOrDate === 'string' ? parseTs(isoOrDate) : isoOrDate;
+  const p = pragueParts(d);
+  return `${pad2(p.h)}:${pad2(p.mi)}:${pad2(p.s)}`;
+}
+
+/** D Mon Prague, e.g. 30 Nov */
+export function fmtDMon(isoOrDate: string | Date): string {
+  const d = typeof isoOrDate === 'string' ? parseTs(isoOrDate) : isoOrDate;
+  const p = pragueParts(d);
+  return `${p.day} ${MONTHS[p.mo]}`;
+}
+
+/** Written event date for "Replayed jam · {event_date}" — Prague calendar of t_start. */
+export function fmtEventDate(iso: string): string {
+  return fmtDMon(iso);
+}
+
+/** alert_start is epoch seconds UTC → HH:MM Prague */
+export function fmtAlertStart(epochS: number): string {
+  return fmtHm(new Date(epochS * 1000));
+}
+
+/** {detect_latency}: t_detect - t_start → "4 min 40 s" / "40 s" / "2 min" */
+export function fmtDetectLatency(tStart: string, tDetect: string): string {
+  const s = Math.max(0, Math.round((parseTs(tDetect).getTime() - parseTs(tStart).getTime()) / 1000));
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  const rem = s % 60;
+  if (rem === 0) return `${min} min`;
+  return `${min} min ${rem} s`;
+}
+
+/** Whole minutes from a to b (not capped). */
+export function blockedMin(fromIso: string, toIso: string): number {
+  return Math.max(0, Math.floor((parseTs(toIso).getTime() - parseTs(fromIso).getTime()) / 60_000));
+}
+
+/** queue_m: metres below 1000, else "1.2 km" */
+export function fmtQueueM(m: number): string {
+  if (m < 1000) return `${Math.round(m)} m`;
+  return `${(m / 1000).toFixed(1)} km`;
+}
+
+/** Lead outcome on-screen strings — placeholders.md §6 only. */
+export function leadOutcomeLine(
+  outcome: 'A' | 'B' | 'R' | 'C' | 'D',
+  leadMin: number | null,
+): string {
+  switch (outcome) {
+    case 'A':
+      return `OPEN FEED: ${leadMin ?? 0} MIN LATER`;
+    case 'B':
+      return 'OPEN FEED HAD IT · WE CONFIRM';
+    case 'R':
+      return 'OPEN FEED: RELATED ALERT';
+    case 'C':
+      return 'OPEN FEED: NO ALERT AT ALL';
+    case 'D':
+      return 'OPEN FEED: NOT MEASURABLE';
+  }
+}
+
+export function feedInfoLine(
+  firstSeen: string | null,
+  alertStart: number | null,
+): string | null {
+  if (!firstSeen) return null;
+  const feed = `FEED ${fmtHms(firstSeen)}`;
+  if (alertStart == null) return feed;
+  return `${feed} · ALERT START ${fmtAlertStart(alertStart)}`;
+}
+
+/** Strip leading L from lake route_id → short line label. */
+export function shortLine(routeId: string): string {
+  return routeId.startsWith('L') ? routeId.slice(1) : routeId;
+}
+
+/** Encode jam_id for path/query: > → %3E, @ → %40 */
+export function encodeJamId(jamId: string): string {
+  return jamId.replace(/>/g, '%3E').replace(/@/g, '%40');
+}
+
+/** Encode closure target (edge or area:…) for path. */
+export function encodeTarget(target: string): string {
+  return target.replace(/>/g, '%3E');
+}
+
+/** Compact mark YYYYMMDDTHHMM Prague from Date. */
+export function toCompactMark(d: Date): string {
+  const p = pragueParts(d);
+  return `${p.y}${pad2(p.mo + 1)}${pad2(p.day)}T${pad2(p.h)}${pad2(p.mi)}`;
+}
+
+export function isOpenJam(state: string): boolean {
+  return state !== 'CLEARED';
+}
+
+export function haversineM(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  const R = 6371000;
+  const toR = (x: number) => (x * Math.PI) / 180;
+  const dLat = toR(b.lat - a.lat);
+  const dLon = toR(b.lon - a.lon);
+  const lat1 = toR(a.lat);
+  const lat2 = toR(b.lat);
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
