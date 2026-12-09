@@ -38,7 +38,11 @@ import {
 /** LIVE: sparse GPS can jump farther between own fixes; REPLAY stays tight. */
 const TRAM_JUMP_LIVE_M = 1000;
 const TRAM_JUMP_REPLAY_M = 300;
-/** Frame gap that means the tab was throttled: drop the backlog, do not fast-forward. */
+/**
+ * Away (hidden tab / stalled frames) longer than this: drop the queued motion
+ * and show the newest fix. PhoneApp re-seeds LIVE after the same gap
+ * (LIVE_RESEED_AFTER_MS) so the buffers refill at once.
+ */
 const STALE_FRAME_MS = 5_000;
 /** Ignore fps degradation during map warm-up. */
 const FPS_GRACE_MS = 5_000;
@@ -164,6 +168,7 @@ export function createMap(
   let fpsGoodStreak = 0;
   let lastTramPaint = 0;
   let lastSlideTick = 0;
+  let pausedAt = 0;
   let stalledDirty = true;
   let lastFlags: VehicleFrame['flags'] = [];
   let flagsPainted = false;
@@ -527,10 +532,19 @@ export function createMap(
     for (const s of slides.values()) {
       // Fixes are snapped on arrival and moves are routed along the wires, so
       // the glide position is already on-track: no per-frame re-snap.
+      // STANDING is judged on the newest fix, which the dot may still be
+      // gliding towards: draw it as moving until it actually arrives.
+      const seg = s.g.segs[0];
+      const travelling =
+        seg != null &&
+        (seg.path
+          ? seg.path.len > 2
+          : Math.abs(seg.lat - s.g.fromLat) + Math.abs(seg.lon - s.g.fromLon) > 2e-5);
+      const drawState = s.state === 'STANDING' && travelling ? 'MOVING' : s.state;
       const feat: Feature = {
         type: 'Feature',
         id: s.id,
-        properties: { id: s.id, line: s.line, state: s.state, k: 0 },
+        properties: { id: s.id, line: s.line, state: drawState, k: 0 },
         geometry: { type: 'Point', coordinates: toLngLat(s.g.lat, s.g.lon) },
       };
       if (s.state === 'STALLED') {
@@ -1102,6 +1116,7 @@ export function createMap(
   }
 
   function pauseInternal(): void {
+    if (!pausedAt) pausedAt = performance.now();
     cancelAnimationFrame(slideRaf);
     slideRaf = 0;
     cancelAnimationFrame(jamPulseRaf);
@@ -1117,9 +1132,18 @@ export function createMap(
       if (lastBlownPts.some((p) => p.featured)) startBlownPulse();
     }
     startFpsWatch();
-    // Polls kept arriving while hidden: show the newest fix, not a fast-forward.
-    placeAllAtNewest();
+    const away = pausedAt ? performance.now() - pausedAt : 0;
+    pausedAt = 0;
+    // Long absence: polls kept queueing fixes — show the newest, never a
+    // fast-forward. A quick tab flick just carries on gliding.
+    if (away > STALE_FRAME_MS) placeAllAtNewest();
     paintVehicles(true);
+    for (const s of slides.values()) {
+      if (s.g.segs.length > 0) {
+        startSlideLoop();
+        break;
+      }
+    }
     // re-apply snow if cleared by reduced motion flip
     if (lastSnow) setSnowdrift(lastSnow);
   }
@@ -1131,12 +1155,19 @@ export function createMap(
       toLngLat(bounds.ne.lat, bounds.ne.lon),
     ];
     const duration = reducedMotion ? 0 : dur;
+    // Never pass `maxZoom: undefined`: it overrides MapLibre's default and the
+    // camera maths turns NaN ("Invalid LngLat (NaN, NaN)").
+    const fit = maxZoom == null ? { padding } : { padding, maxZoom };
     // Padding larger than the canvas (sheet mid-transition, tiny viewport) makes
     // fitBounds a silent no-op: fall back to centring on the box.
-    const cam = map.cameraForBounds(box, { padding, maxZoom });
-    const z = cam?.zoom;
-    if (cam && typeof z === 'number' && Number.isFinite(z)) {
-      map.fitBounds(box, { padding, maxZoom, duration, essential: true });
+    let z: number | undefined;
+    try {
+      z = map.cameraForBounds(box, fit)?.zoom;
+    } catch {
+      z = undefined;
+    }
+    if (typeof z === 'number' && Number.isFinite(z)) {
+      map.fitBounds(box, { ...fit, duration, essential: true });
       return;
     }
     map.flyTo({

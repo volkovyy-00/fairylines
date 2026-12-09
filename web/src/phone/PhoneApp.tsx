@@ -144,6 +144,8 @@ function pragueToday(): string {
 
 /** Fallback glide duration when a LIVE fix carries no fix_ts. */
 const LIVE_SLIDE_HINT_MS = 45_000;
+/** Tab hidden longer than this → LIVE restarts with a fresh seed (createMap drops its queues). */
+const LIVE_RESEED_AFTER_MS = 5_000;
 
 function speedOf(c: ClockState): 1 | 10 | 60 {
   return c.x ?? 1;
@@ -198,6 +200,8 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
    */
   const [seed, setSeed] = useState<{ steps: SeedStep[] } | null>(null);
   const seedPendingRef = useRef(true);
+  /** Bumped when the tab comes back after a long absence. */
+  const [liveEpoch, setLiveEpoch] = useState(0);
   /** Prefetched jam files for REPLAY stuck-tram membership + human names. */
   const jamFilesRef = useRef<Map<string, JamFile>>(new Map());
   const [jamFilesTick, setJamFilesTick] = useState(0);
@@ -223,16 +227,34 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     incidentsRef.current = incidents;
   }, [incidents]);
 
+  // Back from a hidden tab: the map dropped its queued motion, so re-seed.
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = performance.now();
+      } else if (hiddenAt && performance.now() - hiddenAt > LIVE_RESEED_AFTER_MS) {
+        hiddenAt = 0;
+        setLiveEpoch((n) => n + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
   // LIVE (re)start: fetch the last ~90 s of recorded tram positions once.
   useEffect(() => {
-    if (replay || blocking) {
-      seedPendingRef.current = true;
-      setSeed(null);
-      return;
-    }
+    seedPendingRef.current = true;
+    setSeed(null);
+    if (replay || blocking) return;
     let cancelled = false;
     const settle = (steps: SeedStep[]) => {
-      if (!cancelled) setSeed((cur) => cur ?? { steps });
+      if (cancelled) return;
+      // A real seed may still replace the timeout's empty one until the
+      // first LIVE frame has used it.
+      setSeed((cur) =>
+        cur && (cur.steps.length > 0 || !seedPendingRef.current) ? cur : { steps },
+      );
     };
     const timer = window.setTimeout(() => settle([]), SEED_WAIT_MS);
     void fetchRecentSteps(Date.now())
@@ -242,7 +264,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [replay, blocking]);
+  }, [replay, blocking, liveEpoch]);
 
   useEffect(() => {
     if (blocking) setPendingBlock(null);
