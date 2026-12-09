@@ -28,6 +28,11 @@ import type {
 export type UseRewindArgs = {
   clock: ClockApi;
   map: RewindMapApi | null;
+  /**
+   * Optional index already loaded by L9 (same GET /api/history/index).
+   * Unblocks the rewinder when the hook's own fetch is slow or failed once.
+   */
+  seedIndex?: HistoryIndex | null;
 };
 
 export type UseRewindResult = {
@@ -55,7 +60,7 @@ export type UseRewindResult = {
  * Never writes event facts; gaps come from the API (kickoff 3.12).
  * Chunk fetches run only while `t` is set (REPLAY) — never in LIVE.
  */
-export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
+export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseRewindResult {
   const [index, setIndex] = useState<HistoryIndex | null>(null);
   const [anomalies, setAnomalies] = useState<AnomalyDay | null>(null);
   const [valueMs, setValueMs] = useState(0);
@@ -143,20 +148,35 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
 
   useEffect(() => {
     let cancelled = false;
-    fetchHistoryIndex()
-      .then((idx) => {
-        if (cancelled) return;
-        setIndex(idx);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'history index failed');
-      });
+    const load = (attempt: number) => {
+      fetchHistoryIndex()
+        .then((idx) => {
+          if (cancelled) return;
+          setIndex(idx);
+          setError(null);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          if (attempt < 1) {
+            load(attempt + 1);
+            return;
+          }
+          setError(err instanceof Error ? err.message : 'history index failed');
+        });
+    };
+    load(0);
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // L9 may finish the same index fetch first — adopt it so the sheet never
+  // sticks on "History loading…" when /api/history/index already answered.
+  useEffect(() => {
+    if (!seedIndex || index) return;
+    setIndex(seedIndex);
+    setError(null);
+  }, [seedIndex, index]);
 
   useEffect(() => {
     const apply = (t: string | null, x: ReplaySpeed) => {

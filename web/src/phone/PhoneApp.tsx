@@ -48,13 +48,19 @@ import {
   liveToMapJams,
   sheetPadding,
 } from './mapBridge';
-import type { CreateMap, MapApi } from './mapTypes';
+import type { CreateMap, MapApi, Topology } from './mapTypes';
+import {
+  historyLoadStatus,
+  pickRecentJams,
+  seeAllRewinderLabel,
+} from './recentJams';
 import { About } from './sheet/About';
 import { BlockConsent } from './sheet/BlockConsent';
 import { ClosureSheet } from './sheet/ClosureSheet';
 import { CountersRow } from './sheet/CountersRow';
 import { Hero, OtherJamRow } from './sheet/Hero';
 import { JamsHereSince } from './sheet/JamsHereSince';
+import { RecentJams } from './sheet/RecentJams';
 import { Sheet } from './sheet/Sheet';
 import { SnowdriftRow } from './sheet/SnowdriftRow';
 import { StatusBadge } from './sheet/StatusBadge';
@@ -109,7 +115,14 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const incidentsRef = useRef<LiveIncidents | null>(null);
 
   const [mapApi, setMapApi] = useState<MapApi | null>(null);
-  const rewind = useRewind({ clock: pageClock, map: mapApi });
+  /** Topology loads async after map create — keep a copy so Recent jams can resolve names. */
+  const [topology, setTopology] = useState<Topology | null>(null);
+  const [history, setHistory] = useState<HistoryIndex | null>(null);
+  const rewind = useRewind({
+    clock: pageClock,
+    map: mapApi,
+    seedIndex: history,
+  });
   const today = pragueToday();
 
   const [webglOk, setWebglOk] = useState(true);
@@ -118,7 +131,6 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const [live, setLive] = useState<LiveFile | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
-  const [history, setHistory] = useState<HistoryIndex | null>(null);
   const [todayJams, setTodayJams] = useState<HistoryJamMark[]>([]);
   const [areaMarks, setAreaMarks] = useState<AreaJamDot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -233,10 +245,18 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     }
     mapRef.current = map;
     setMapApi(map);
+    setTopology(map.topology());
+    const topoPoll = window.setInterval(() => {
+      const t = map.topology();
+      if (t) {
+        setTopology(t);
+        window.clearInterval(topoPoll);
+      }
+    }, 500);
     const unsubs = [
       map.on('unavailable', () => setWebglOk(false)),
       map.on('ready', () => {
-        /* launch frame waits for first incidents */
+        setTopology(map.topology());
       }),
       map.on('tap-stop', ({ area_key }) => {
         offerBlock({ kind: 'stop_area', key: area_key }, map);
@@ -284,11 +304,13 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     const onMq = () => map.setReducedMotion(mq.matches);
     mq.addEventListener('change', onMq);
     return () => {
+      window.clearInterval(topoPoll);
       mq.removeEventListener('change', onMq);
       unsubs.forEach((u) => u());
       map.destroy();
       mapRef.current = null;
       setMapApi(null);
+      setTopology(null);
     };
   }, [createMap, selectJam, offerBlock]);
 
@@ -740,10 +762,52 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     map.setDataMode('LIVE');
   }, [rewind]);
 
-  /** LIVE empty CTA: open the rewinder (full sheet). */
+  /** LIVE empty CTA: open the rewinder (full sheet) at recording start. */
   const openRewinder = useCallback(() => {
+    const first = stats?.first_ts ?? history?.first_ts ?? null;
+    if (first) {
+      setClock({
+        t: toCompactMark(new Date(first)),
+        jam: null,
+        x: 1,
+        block: null,
+        min: null,
+      });
+    }
     setHeight('full');
-  }, []);
+  }, [stats?.first_ts, history?.first_ts, setClock]);
+
+  const openRecentJam = useCallback(
+    (jamId: string, tDetect: string) => {
+      setPendingBlock(null);
+      setClock({
+        t: toCompactMark(new Date(tDetect)),
+        jam: jamId,
+        x: speedOf(clockRef.current),
+        block: null,
+        min: null,
+      });
+      setSelectedId(jamId);
+      setHeight('half');
+    },
+    [setClock],
+  );
+
+  const recentRows = useMemo(() => {
+    if (replay || openJams.length > 0) return [];
+    const marks = history?.jams ?? [];
+    if (marks.length === 0) return [];
+    return pickRecentJams(marks, 5, topology);
+  }, [replay, openJams.length, history, topology]);
+
+  const seeAllLabel = seeAllRewinderLabel(stats?.jams ?? history?.jams.length);
+
+  const halfHistoryStatus = historyLoadStatus({
+    indexReady: rewind.index != null,
+    error: rewind.error,
+    phoneHistoryReady: history != null,
+  });
+  const fullHistoryStatus = halfHistoryStatus;
 
   const pinnedPreset =
     presets.find((p) => p.id === PINNED_PRESET_ID) ?? presets[0] ?? null;
@@ -901,13 +965,12 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 ))}
 
               {!replay && !hero ? (
-                <button
-                  type="button"
-                  className="fl-jam-row"
-                  onClick={openRewinder}
-                >
-                  Rewind to see them
-                </button>
+                <RecentJams
+                  rows={recentRows}
+                  seeAllLabel={seeAllLabel}
+                  onOpenJam={openRecentJam}
+                  onSeeAll={openRewinder}
+                />
               ) : null}
 
               {!replay && !hero && stats?.featured_jam_id && featuredFile ? (
@@ -948,9 +1011,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
               {replay ? (
                 <div className="slot-rewind-half" data-slot="rewind-half">
                   {rewind.index == null ? (
-                    <p className="fl-history-status" role="status">
-                      History loading…
-                    </p>
+                    halfHistoryStatus ? (
+                      <p className="fl-history-status" role="status">
+                        {halfHistoryStatus}
+                      </p>
+                    ) : null
                   ) : (
                     <RewinderHalf
                       rewind={rewind}
@@ -991,9 +1056,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 <>
                   <div className="slot-rewind-full" data-slot="rewind-full">
                     {rewind.index == null ? (
-                      <p className="fl-history-status" role="status">
-                        History loading…
-                      </p>
+                      fullHistoryStatus ? (
+                        <p className="fl-history-status" role="status">
+                          {fullHistoryStatus}
+                        </p>
+                      ) : null
                     ) : (
                       <RewinderFull
                         rewind={rewind}
