@@ -701,7 +701,374 @@ def _names_from_graph(graph: dict[str, Any], jam_key: str) -> tuple[str, str]:
     for edge in graph.get("edges") or []:
         if edge.get("id") == jam_key:
             return str(edge.get("from_name") or ""), str(edge.get("to_name") or "")
-    return "", ""
+    # Edge missing: fall back to stops[] (same GTFS stop_name source).
+    a, _, b = jam_key.partition(">")
+    stop_names = _stop_name_map(graph)
+    return stop_names.get(a, ""), stop_names.get(b, "")
+
+
+def _stop_name_map(graph: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for edge in graph.get("edges") or []:
+        fid = edge.get("from")
+        tid = edge.get("to")
+        if fid and edge.get("from_name"):
+            out[str(fid)] = str(edge["from_name"])
+        if tid and edge.get("to_name"):
+            out[str(tid)] = str(edge["to_name"])
+    for stop in graph.get("stops") or []:
+        sid = stop.get("id")
+        name = stop.get("name")
+        if sid and name:
+            out[str(sid)] = str(name)
+    return out
+
+
+def _endpoint_ids(jam_key: str) -> tuple[str, str]:
+    a, _, b = jam_key.partition(">")
+    return a, b
+
+
+def _name_is_stop_code(name: str | None, stop_id: str) -> bool:
+    """True when the display name is missing or still the raw stop id."""
+    if name is None:
+        return True
+    text = str(name).strip()
+    if not text:
+        return True
+    return text == stop_id
+
+
+def fill_jam_stop_names(jam: dict[str, Any], graph: dict[str, Any]) -> bool:
+    """Replace stop-code placeholders with GTFS/graph stop names. Returns True if changed."""
+    jam_key = str(jam.get("jam_key") or "")
+    if ">" not in jam_key:
+        return False
+    from_id, to_id = _endpoint_ids(jam_key)
+    fn, tn = _names_from_graph(graph, jam_key)
+    changed = False
+    if fn and _name_is_stop_code(jam.get("from_name"), from_id):
+        jam["from_name"] = fn
+        changed = True
+    elif fn and not jam.get("from_name"):
+        jam["from_name"] = fn
+        changed = True
+    if tn and _name_is_stop_code(jam.get("to_name"), to_id):
+        jam["to_name"] = tn
+        changed = True
+    elif tn and not jam.get("to_name"):
+        jam["to_name"] = tn
+        changed = True
+    return changed
+
+
+def _prague_minute_key(snapshot_ts: int) -> str:
+    return datetime.fromtimestamp(snapshot_ts, tz=PRAGUE).strftime("%Y%m%d%H%M")
+
+
+def _append_observed_minute(
+    jam: dict[str, Any],
+    *,
+    snapshot_ts: int,
+    rec: dict[str, Any],
+) -> None:
+    """One ObservedMinute per Prague wall-clock minute while the jam is open (live parity)."""
+    state = str(rec.get("state") or jam.get("state") or "")
+    if state == "CLEARED" or rec.get("cleared_ts") is not None or jam.get("cleared_ts") is not None:
+        return
+    minute = _prague_minute_key(snapshot_ts)
+    if jam.get("_obs_minute") == minute:
+        return
+    jam["_obs_minute"] = minute
+    members = list(rec.get("members") or jam.get("members") or [])
+    lines = list(rec.get("lines") or jam.get("lines") or [])
+    n_queued = int(rec.get("n_queued") if rec.get("n_queued") is not None else jam.get("n_queued") or 0)
+    observed = list(jam.get("observed") or [])
+    observed.append(
+        {
+            "ts": prague_iso(snapshot_ts),
+            "n_queued": n_queued,
+            "vehicles": members,
+            "lines": lines,
+        }
+    )
+    jam["observed"] = observed
+
+
+def _load_segment_graph(day: date | None = None) -> dict[str, Any]:
+    """Prefer on-disk derived/segment_graph.json; else build from GTFS for day."""
+    path = data_dir() / "derived" / "segment_graph.json"
+    if path.is_file():
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(body, dict) and body.get("edges"):
+                return body
+        except json.JSONDecodeError:
+            pass
+    if day is None:
+        return {}
+    try:
+        import ingest.lake as lake
+        import sim
+    except Exception:
+        return {}
+    try:
+        zip_path = lake.gtfs_zip_for(day)
+        return sim.build_segment_graph(zip_path, day)
+    except Exception as exc:
+        log.warning("segment graph unavailable for %s: %s", day, exc)
+        return {}
+
+
+def _jam_day_from_id(jam_id: str) -> date | None:
+    """Parse Prague calendar day from jam_id ...@YYYYMMDDTHHMMSSZ (UTC stamp)."""
+    if "@" not in jam_id:
+        return None
+    stamp = jam_id.rsplit("@", 1)[-1]
+    if len(stamp) < 15 or not stamp.endswith("Z"):
+        return None
+    try:
+        utc_dt = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    return utc_dt.astimezone(PRAGUE).date()
+
+
+def _epoch_from_jam_field(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        # Heuristic: Prague ISO clear times are strings; raw epoch ints are large.
+        return int(value)
+    return _epoch_from_iso_or_int(value)
+
+
+def _observed_from_recording(
+    day: date,
+    jam_key: str,
+    *,
+    t_start_epoch: int,
+    t_clear_epoch: int | None,
+) -> list[dict[str, Any]]:
+    """Build observed[] from stall clocks on jam_key in the lake (even if jam_id no longer fires)."""
+    import ingest.lake as lake
+    import sim
+    from monitor.detector import step
+
+    zip_path = lake.gtfs_zip_for(day)
+    graph = sim.build_segment_graph(zip_path, day)
+    stop_times = sim.load_stop_times(zip_path, day)
+    matcher = sim.EdgeMatcher(graph, stop_times)
+    matcher.graph = graph
+
+    state: dict[str, Any] = {}
+    by_minute: dict[str, dict[str, Any]] = {}
+    end_ts = t_clear_epoch if t_clear_epoch is not None else 2**31 - 1
+
+    for snap in lake.iter_day(day):
+        snapshot_ts = int(snap["snapshot_ts"])
+        rows = list(snap.get("rows") or [])
+        tram_rows = [r for r in rows if str(r.get("vehicle_id") or "").startswith(TRAM_PREFIX)]
+        ctx = StepContext(
+            snapshot_ts=snapshot_ts,
+            feed_ok=True,
+            gap_before=bool(snap.get("gap_before")),
+            matcher=matcher,
+            stop_times=stop_times,
+            delays={},
+        )
+        state, _events = step(state, tram_rows, ctx)
+        if snapshot_ts < t_start_epoch or snapshot_ts >= end_ts:
+            if snapshot_ts >= end_ts:
+                break
+            continue
+
+        vehicles_meta = (state or {}).get("vehicles") or {}
+        stuck: list[str] = []
+        lines: set[str] = set()
+        for vid, clock in ((state or {}).get("clocks") or {}).items():
+            if str(clock.get("jam_key") or clock.get("anchor_edge") or "") != jam_key:
+                continue
+            stuck.append(str(vid))
+            meta = vehicles_meta.get(vid) or {}
+            line = meta.get("line")
+            if line:
+                lines.add(str(line))
+        if not stuck:
+            continue
+        # Prefer densest snapshot in the Prague minute (matches peak queue for the hero).
+        minute = _prague_minute_key(snapshot_ts)
+        n_queued = max(0, len(stuck) - 1)
+        cand = {
+            "ts": prague_iso(snapshot_ts),
+            "n_queued": n_queued,
+            "vehicles": stuck,
+            "lines": sorted(lines),
+        }
+        prev = by_minute.get(minute)
+        if prev is None or len(stuck) >= len(prev.get("vehicles") or []):
+            by_minute[minute] = cand
+
+    return [by_minute[k] for k in sorted(by_minute)]
+
+
+def _patch_area_name(body: dict[str, Any], from_name: str, to_name: str, jam_key: str) -> None:
+    area = body.get("area")
+    if not isinstance(area, dict):
+        return
+    from_id, to_id = _endpoint_ids(jam_key)
+    name = area.get("name")
+    if _name_is_stop_code(name, from_id) or _name_is_stop_code(name, to_id) or name in (from_id, to_id):
+        # Prefer from_name (owner area rule default); keep human to_name only if name was to_id.
+        if name == to_id and to_name:
+            area["name"] = to_name
+        elif from_name:
+            area["name"] = from_name
+
+
+def repair_jam_derived(
+    jam_id: str,
+    *,
+    day_jams_cache: dict[str, dict[str, dict[str, Any]]] | None = None,
+    recording_obs_cache: dict[str, list[dict[str, Any]]] | None = None,
+) -> bool:
+    """Fill stop names + observed for one existing jam file; leave BS/incident fields alone.
+
+    Returns True when the file was patched. Skips mode:live and incidents.json-protected jams.
+    Observed comes from a day replay when that jam_id still fires; otherwise from stall clocks
+    on the jam edge in the recording between t_start and t_clear.
+    """
+    incidents = _load_incidents_state()
+    if _protected_jam(jam_id, incidents):
+        return False
+    path = _jam_file_path(jam_id)
+    if not path.is_file():
+        return False
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+    if body.get("mode") == "live":
+        return False
+
+    jam_key = str(body.get("jam_key") or jam_id.split("@", 1)[0])
+    day = _jam_day_from_id(jam_id)
+    graph = _load_segment_graph(day)
+
+    scratch = {
+        "jam_key": jam_key,
+        "from_name": body.get("from_name"),
+        "to_name": body.get("to_name"),
+    }
+    names_changed = bool(graph) and fill_jam_stop_names(scratch, graph)
+    from_name = str(scratch.get("from_name") or body.get("from_name") or "")
+    to_name = str(scratch.get("to_name") or body.get("to_name") or "")
+
+    observed = list(body.get("observed") or [])
+    observed_changed = False
+    if not observed and day is not None:
+        # Fill stuck trams from stall clocks on the edge in the recording window.
+        # Does not require the jam_id to re-fire (featured id stays unchanged).
+        t_start_epoch = _epoch_from_jam_field(body.get("t_start"))
+        t_clear_epoch = _epoch_from_jam_field(body.get("t_clear"))
+        if t_start_epoch is None:
+            try:
+                stamp = jam_id.rsplit("@", 1)[-1]
+                t_start_epoch = int(
+                    datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC).timestamp()
+                )
+            except ValueError:
+                t_start_epoch = None
+        obs_cache = recording_obs_cache if recording_obs_cache is not None else {}
+        cache_key = f"{day.isoformat()}|{jam_key}|{t_start_epoch}|{t_clear_epoch}"
+        if t_start_epoch is not None and cache_key not in obs_cache:
+            try:
+                obs_cache[cache_key] = _observed_from_recording(
+                    day,
+                    jam_key,
+                    t_start_epoch=t_start_epoch,
+                    t_clear_epoch=t_clear_epoch,
+                )
+            except Exception:
+                log.exception("recording observed failed for %s", jam_id)
+                obs_cache[cache_key] = []
+        if t_start_epoch is not None:
+            recorded = obs_cache.get(cache_key) or []
+            if recorded:
+                observed = list(recorded)
+                observed_changed = True
+    # day_jams_cache kept for API compat / future callers; unused for observed fill.
+    _ = day_jams_cache
+
+    if not names_changed and not observed_changed:
+        # Still allow area.name fix when from/to already human.
+        before_area = json.dumps(body.get("area"), sort_keys=True, default=str)
+        _patch_area_name(body, from_name, to_name, jam_key)
+        after_area = json.dumps(body.get("area"), sort_keys=True, default=str)
+        if before_area == after_area:
+            return False
+        _atomic_write_json(path, body)
+        return True
+
+    patch: dict[str, Any] = {}
+    if names_changed or from_name != body.get("from_name") or to_name != body.get("to_name"):
+        patch["from_name"] = from_name
+        patch["to_name"] = to_name
+    if observed_changed:
+        patch["observed"] = observed
+    body.update(patch)
+    _patch_area_name(body, from_name, to_name, jam_key)
+    # Never touch betterstack / official / kind / mode / forecasts / messages / transitions.
+    _atomic_write_json(path, body)
+    return True
+
+
+def repair_incomplete_jam_files(jam_ids: list[str] | None = None) -> dict[str, int]:
+    """Patch replay jam files that still have stop-code labels or empty observed[].
+
+    Safe without invalidating _done markers. Does not rewrite protected / live jams.
+    When jam_ids is None, scans derived/jams/*.json.
+    """
+    root = data_dir() / "derived" / "jams"
+    if not root.is_dir():
+        return {"scanned": 0, "repaired": 0}
+    if jam_ids is None:
+        paths = sorted(p for p in root.glob("*.json") if p.is_file())
+        ids = [p.stem for p in paths]
+    else:
+        ids = list(jam_ids)
+
+    day_cache: dict[str, dict[str, dict[str, Any]]] = {}
+    obs_cache: dict[str, list[dict[str, Any]]] = {}
+    repaired = 0
+    scanned = 0
+    for jam_id in ids:
+        scanned += 1
+        path = _jam_file_path(jam_id)
+        if not path.is_file():
+            continue
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        jam_key = str(body.get("jam_key") or jam_id.split("@", 1)[0])
+        from_id, to_id = _endpoint_ids(jam_key)
+        needs = (
+            not (body.get("observed") or [])
+            or _name_is_stop_code(body.get("from_name"), from_id)
+            or _name_is_stop_code(body.get("to_name"), to_id)
+        )
+        if not needs:
+            area = body.get("area") if isinstance(body.get("area"), dict) else None
+            if area and (
+                _name_is_stop_code(area.get("name"), from_id) or _name_is_stop_code(area.get("name"), to_id)
+            ):
+                needs = True
+        if not needs:
+            continue
+        if repair_jam_derived(jam_id, day_jams_cache=day_cache, recording_obs_cache=obs_cache):
+            repaired += 1
+    return {"scanned": scanned, "repaired": repaired}
 
 
 # ---------------------------------------------------------------------------
@@ -730,6 +1097,8 @@ def _process_day(
     graph = sim.build_segment_graph(zip_path, day)
     stop_times = sim.load_stop_times(zip_path, day)
     matcher = sim.EdgeMatcher(graph, stop_times)
+    # Detector reads matcher.graph for edge from_name/to_name; EdgeMatcher keeps edges private.
+    matcher.graph = graph
 
     for snap in lake.iter_day(day):
         snapshot_ts = int(snap["snapshot_ts"])
@@ -749,6 +1118,9 @@ def _process_day(
         jams = (state or {}).get("jams") or {}
         for jam_id, rec in jams.items():
             _merge_jam_from_state(day_acc, jam_id, rec, snapshot_ts)
+            acc = day_acc.get(jam_id)
+            if acc is not None:
+                _append_observed_minute(acc, snapshot_ts=snapshot_ts, rec=rec)
 
         if bins is not None:
             open_n = sum(
@@ -762,14 +1134,10 @@ def _process_day(
                 open_n,
             )
 
-    # Fill names from graph; close open jams at last snapshot for lead window
+    # Fill names from graph (replace stop-id placeholders); close open jams for lead window
     for jam in day_acc.values():
-        if not jam.get("from_name") or not jam.get("to_name"):
-            fn, tn = _names_from_graph(graph, jam["jam_key"])
-            if fn:
-                jam["from_name"] = fn
-            if tn:
-                jam["to_name"] = tn
+        fill_jam_stop_names(jam, graph)
+        jam.pop("_obs_minute", None)
         if jam.get("t_clear") is None and last_ts is not None:
             # still open at end of day: closed at last snapshot for lead (detector.yaml)
             jam["_lead_clear_epoch"] = last_ts
@@ -969,6 +1337,19 @@ def run_batch(days: list[str]) -> dict[str, int]:
     )
     write_history_index(index)
 
+    # Patch incomplete replay jam files (stop-code names / empty observed) without
+    # invalidating _done or raising DETECTOR_VERSION. Preserves betterstack/official/mode.
+    try:
+        repair_stats = repair_incomplete_jam_files()
+        log.info(
+            "jam derived repair scanned=%s repaired=%s",
+            repair_stats.get("scanned"),
+            repair_stats.get("repaired"),
+        )
+    except Exception:
+        log.exception("jam derived repair pass failed")
+        repair_stats = {"scanned": 0, "repaired": 0}
+
     log.info(
         "batch done days=%s jams=%s owners=%s jams_total=%s lead_n=%s median_lead_min=%s jams_per_day_max=%s",
         processed_days,
@@ -979,4 +1360,9 @@ def run_batch(days: list[str]) -> dict[str, int]:
         stats["lead"]["median_min"],
         stats["jams_per_day_max"],
     )
-    return {"days": processed_days, "jams": new_jams, "owners": new_owners}
+    return {
+        "days": processed_days,
+        "jams": new_jams,
+        "owners": new_owners,
+        "repaired": int(repair_stats.get("repaired") or 0),
+    }
