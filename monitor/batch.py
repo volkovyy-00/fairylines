@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-import yaml
 
 from monitor.history import (
     BinAccumulator,
@@ -49,6 +48,14 @@ TRAM_PREFIX = "service-0-"
 # detector.yaml lead.* (thresholds never typed elsewhere)
 _LEAD_CFG: dict[str, Any] | None = None
 
+# detector.yaml lead.* values (fallback when PyYAML is not installed at runtime).
+# Render installs requirements.txt only; PyYAML is currently requirements-dev.
+_LEAD_CFG_FALLBACK = {
+    "window_before_s": 900,
+    "window_after_s": 3600,
+    "poll_interval_s": 60,
+}
+
 
 def data_dir() -> Path:
     return Path(os.environ.get("DATA_DIR", "/var/data"))
@@ -59,14 +66,20 @@ def _load_lead_cfg() -> dict[str, Any]:
     if _LEAD_CFG is not None:
         return _LEAD_CFG
     path = Path(__file__).resolve().parents[1] / "contracts" / "detector.yaml"
-    with path.open(encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
-    lead = doc["lead"]
-    _LEAD_CFG = {
-        "window_before_s": int(lead["window_before_s"]["value"]),
-        "window_after_s": int(lead["window_after_s"]["value"]),
-        "poll_interval_s": int(lead["poll_interval_s"]["value"]),
-    }
+    try:
+        import yaml  # optional at runtime (not in requirements.txt today)
+
+        with path.open(encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+        lead = doc["lead"]
+        _LEAD_CFG = {
+            "window_before_s": int(lead["window_before_s"]["value"]),
+            "window_after_s": int(lead["window_after_s"]["value"]),
+            "poll_interval_s": int(lead["poll_interval_s"]["value"]),
+        }
+    except Exception as exc:
+        log.warning("lead cfg from detector.yaml unavailable (%s); using fallback", exc)
+        _LEAD_CFG = dict(_LEAD_CFG_FALLBACK)
     return _LEAD_CFG
 
 
@@ -863,13 +876,24 @@ def run_batch(days: list[str]) -> dict[str, int]:
 
     for day_s in days_to_run:
         d = _parse_day(day_s)
-        day_jams = _process_day(
-            d,
-            bins=bins,
-            gaps=gaps,
-            first_ts_epoch=first_ts_epoch,
-            alerts=alerts,
-        )
+        try:
+            day_jams = _process_day(
+                d,
+                bins=bins,
+                gaps=gaps,
+                first_ts_epoch=first_ts_epoch,
+                alerts=alerts,
+            )
+        except FileNotFoundError as exc:
+            # Missing GTFS for early lake days (timetable rule) must not abort the
+            # whole pass: otherwise derived/history and stats.json are never written
+            # and /api/history/index stays 404 after a chunks-only soft-fail.
+            log.warning("skip day %s (missing GTFS or lake inputs): %s", day_s, exc)
+            continue
+        except Exception:
+            log.exception("skip day %s after batch day failure", day_s)
+            continue
+
         processed_days += 1
         recorded_day_set.add(day_s)
 
