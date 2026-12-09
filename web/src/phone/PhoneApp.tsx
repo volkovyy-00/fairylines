@@ -9,10 +9,15 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from 'react';
 import { DEMO_STOP } from '../config';
 import type { ClockState } from '../data/clock';
+import {
+  pageClock,
+  RewinderFull,
+  RewinderHalf,
+  useRewind,
+} from '../rewind';
 import {
   fetchAnomalies,
   fetchClosure,
@@ -62,10 +67,6 @@ import { isTram } from './vehicleState';
 export interface PhoneAppProps {
   /** Map factory from web/src/map (stub at M0, real at 7.8). */
   createMap: CreateMap;
-  /** L10 rewinder Full-sheet slot (doors + whole-recording track). */
-  rewindFull?: ReactNode;
-  /** L10 Time-of-day + Play for REPLAY Half sheet. */
-  rewindHalf?: ReactNode;
 }
 
 function sheetPx(height: SheetHeight, tallHalf: boolean): number {
@@ -88,13 +89,17 @@ function speedOf(c: ClockState): 1 | 10 | 60 {
   return c.x ?? 1;
 }
 
-export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
+export function PhoneApp({ createMap }: PhoneAppProps) {
   const { state: clockState, set: setClock } = useClock();
   const mapEl = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapApi | null>(null);
   const launched = useRef(false);
   const closureCache = useRef<Map<string, ClosureResponse>>(new Map());
   const incidentsRef = useRef<LiveIncidents | null>(null);
+
+  const [mapApi, setMapApi] = useState<MapApi | null>(null);
+  const rewind = useRewind({ clock: pageClock, map: mapApi });
+  const today = pragueToday();
 
   const [webglOk, setWebglOk] = useState(true);
   const [height, setHeight] = useState<SheetHeight>('peek');
@@ -159,6 +164,7 @@ export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
       return;
     }
     mapRef.current = map;
+    setMapApi(map);
     const unsubs = [
       map.on('unavailable', () => setWebglOk(false)),
       map.on('ready', () => {
@@ -185,6 +191,7 @@ export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
       unsubs.forEach((u) => u());
       map.destroy();
       mapRef.current = null;
+      setMapApi(null);
     };
   }, [createMap, setClock, selectJam]);
 
@@ -380,43 +387,39 @@ export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
     });
   }, [closure, sliderMin, clockState.block]);
 
+  // LIVE vehicles only — REPLAY frames are owned by L10 useRewind.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !live || !incidents) return;
-    const mode = replay ? 'REPLAY' : 'LIVE';
-    map.setDataMode(mode);
-    map.setVehicles(buildVehicleFrame(live, incidents, mode), {
-      slideMs: mode === 'LIVE' ? 10_000 : 10_000 / speedOf(clockState),
+    if (replay) return;
+    map.setDataMode('LIVE');
+    map.setVehicles(buildVehicleFrame(live, incidents, 'LIVE'), {
+      slideMs: 10_000,
     });
     if (!blocking) {
-      if (jamFile && jamFile.mode === 'replay' && selectedId === jamFile.jam_id) {
-        map.setJams([jamFileToMapJam(jamFile)]);
+      map.setJams(liveToMapJams(incidents.jams));
+      if (jamFile) {
         const fc = jamFile.forecasts.at(-1);
-        if (fc && stats?.featured_jam_id === jamFile.jam_id) {
-          map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
-        } else {
-          map.setSnowdrift(null);
-        }
-      } else {
-        map.setJams(liveToMapJams(incidents.jams));
-        if (jamFile) {
-          const fc = jamFile.forecasts.at(-1);
-          if (fc) map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
-          else map.setSnowdrift(null);
-        }
+        if (fc) map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
+        else map.setSnowdrift(null);
       }
     }
     if (selectedId) map.setSelection({ kind: 'jam', id: selectedId });
-  }, [
-    live,
-    incidents,
-    jamFile,
-    selectedId,
-    replay,
-    clockState,
-    blocking,
-    stats?.featured_jam_id,
-  ]);
+  }, [live, incidents, jamFile, selectedId, replay, blocking]);
+
+  // Selected past jam mark + featured Snowdrift while in REPLAY.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !replay || !jamFile) return;
+    map.setJams([jamFileToMapJam(jamFile)]);
+    const fc = jamFile.forecasts.at(-1);
+    if (fc && stats?.featured_jam_id === jamFile.jam_id) {
+      map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
+    } else {
+      map.setSnowdrift(null);
+    }
+    if (selectedId) map.setSelection({ kind: 'jam', id: selectedId });
+  }, [replay, jamFile, selectedId, stats?.featured_jam_id]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -554,7 +557,7 @@ export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
                 <button
                   type="button"
                   className="fl-jam-row"
-                  onClick={() => setClock({ t: null, jam: null, x: null })}
+                  onClick={() => rewind.backToLive()}
                 >
                   Back to live
                 </button>
@@ -616,7 +619,11 @@ export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
 
               {replay ? (
                 <div className="slot-rewind-half" data-slot="rewind-half">
-                  {rewindHalf}
+                  <RewinderHalf
+                    rewind={rewind}
+                    today={today}
+                    ready={stats?.first_ts != null}
+                  />
                 </div>
               ) : null}
 
@@ -649,7 +656,11 @@ export function PhoneApp({ createMap, rewindFull, rewindHalf }: PhoneAppProps) {
               {height === 'full' ? (
                 <>
                   <div className="slot-rewind-full" data-slot="rewind-full">
-                    {rewindFull}
+                    <RewinderFull
+                      rewind={rewind}
+                      today={today}
+                      ready={stats?.first_ts != null}
+                    />
                   </div>
                   {stats ? <CountersRow stats={stats} /> : null}
                   <About />
