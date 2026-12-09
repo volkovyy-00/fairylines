@@ -1,6 +1,9 @@
 import type { AppMode } from '../../data/clock';
 import { fmtDMon, fmtHm, fmtReplayMark } from '../format';
 
+/** Shown beside the LIVE badge: tram dots trail their newest fix by the glide buffer. */
+export const LIVE_DELAY_NOTE = '~1 min delay';
+
 /** Pure status-line text — tested without a DOM. */
 export function statusBadgeText(props: {
   mode: AppMode;
@@ -45,6 +48,15 @@ export function StatusBadge(props: {
         {mode === 'LIVE' ? <span className="fl-live-dot" aria-hidden /> : null}
         {text}
       </span>
+      {/* Dots glide through buffered fixes, so they trail the feed by 45–70 s. */}
+      {mode === 'LIVE' ? (
+        <span
+          className="fl-live-delay"
+          title="Tram dots are drawn about a minute behind their newest GPS fix so they can move smoothly."
+        >
+          {LIVE_DELAY_NOTE}
+        </span>
+      ) : null}
       {mode === 'WHAT-IF' && onExitWhatIf ? (
         <button
           type="button"

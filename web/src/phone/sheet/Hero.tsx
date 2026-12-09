@@ -1,4 +1,5 @@
 import { blockedMin, humanEdgeLabel } from '../format';
+import { formatStuckLabel } from '../recentJams';
 import type { LiveJam } from '../types';
 
 function jamTitle(jam: LiveJam): string {
@@ -13,7 +14,7 @@ export function Hero(props: {
   openCount: number;
   /** When set, counter is replay (never "trams live"). */
   tramLabel?: string | null;
-  /** REPLAY jam hero: stop names + badges + OBSERVED · n trams stuck. */
+  /** REPLAY jam hero: stop names + line chips + "OBSERVED · n trams stuck" (once). */
   observed?: boolean;
   /** LIVE empty hero: "/api/stats".jams count in the last-10-days line. */
   jamsLastDays?: number | null;
@@ -23,32 +24,22 @@ export function Hero(props: {
   const countLabel = tramLabel ?? 'trams live';
 
   if (observed && jam) {
-    const end = jam.t_clear ?? liveTs ?? jam.t_detect;
-    const blocked = blockedMin(jam.t_start, end);
+    // The count shown is the one observed at the replayed minute, so the jam's
+    // final "min blocked" / peak severity do not belong on this line, and the
+    // count appears once (no second big number).
     return (
       <div className="fl-hero">
-        <div className="fl-hero-row">
-          <div>
-            <h2 className="fl-headline">{jamTitle(jam)}</h2>
-            <p className="fl-badge-line">
-              {jam.lines.map((l) => (
-                <span key={l} className="fl-line-chip">
-                  {l}
-                </span>
-              ))}
-              <span>
-                · {blocked} min blocked · {jam.severity}
+        <h2 className="fl-headline">{jamTitle(jam)}</h2>
+        {jam.lines.length > 0 ? (
+          <p className="fl-badge-line">
+            {jam.lines.map((l) => (
+              <span key={l} className="fl-line-chip">
+                {l}
               </span>
-            </p>
-            <p className="fl-muted">
-              OBSERVED · {jam.n_queued} trams stuck
-            </p>
-          </div>
-          <div className="fl-hero-num-wrap">
-            <div className="fl-hero-num">{jam.n_queued}</div>
-            <div className="fl-muted">trams queued</div>
-          </div>
-        </div>
+            ))}
+          </p>
+        ) : null}
+        <p className="fl-muted">OBSERVED · {formatStuckLabel(jam.n_queued)}</p>
       </div>
     );
   }
@@ -57,7 +48,9 @@ export function Hero(props: {
     const emptyLine =
       jamsLastDays != null && Number.isFinite(jamsLastDays)
         ? `No tram jam right now · ${Math.max(0, Math.round(jamsLastDays))} jams in the last 10 days`
-        : 'No tram jam right now';
+        : tramLabel
+          ? 'No tram jam at this time' // REPLAY: "right now" would be wrong
+          : 'No tram jam right now';
     return (
       <div className="fl-hero-row">
         <div>

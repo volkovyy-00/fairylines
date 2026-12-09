@@ -3,7 +3,7 @@
  * Map implementation owned by 7.8; we only call the interface.
  */
 
-import { isHiddenJam, isOpenJam, shortLine } from './format';
+import { humanStopLabel, isHiddenJam, isOpenJam, shortLine } from './format';
 import type {
   Bounds,
   MapApi,
@@ -11,8 +11,10 @@ import type {
   MapVehicle,
   Padding,
   SnowdriftInput,
+  Topology,
   VehicleFrame,
 } from './mapTypes';
+import { resolveJamStopNames } from './recentJams';
 import type { Forecast, JamFile, LiveFile, LiveIncidents, LiveJam } from './types';
 import { isTram, judgeVehicle, stalledMemberIds, type PrevFix } from './vehicleState';
 
@@ -41,6 +43,30 @@ export function sheetPadding(sheetPx: number, desktop = isDesktopSheet()): Paddi
     bottom: sheetPx + 24,
     left: 24,
   };
+}
+
+/**
+ * Live incidents as the app uses them. The live API sends stop codes
+ * (U482Z6P) as names, so resolve real stop names from topology, then drop
+ * same-stop and depot jams once, here — the sheet, the map, stalled-tram
+ * colouring and tap targets all read this one list.
+ */
+export function normalizeIncidents(
+  raw: LiveIncidents,
+  topo: Topology | null,
+): LiveIncidents {
+  const jams: LiveJam[] = [];
+  for (const j of raw.jams) {
+    const names = resolveJamStopNames(j, topo);
+    if (isHiddenJam(j) || isHiddenJam(names)) continue;
+    jams.push({
+      ...j,
+      from_name: names.from_name,
+      to_name: names.to_name,
+      area_name: humanStopLabel(j.area_name, names.from_name),
+    });
+  }
+  return { ...raw, jams };
 }
 
 /** LIVE map/sheet: open detector jams only (never CLEARED / depot self-loops). */
@@ -192,6 +218,34 @@ export function openJamBounds(jams: LiveJam[]): Bounds | null {
     maxLon += 0.003;
   }
   return { sw: { lat: minLat, lon: minLon }, ne: { lat: maxLat, lon: maxLon } };
+}
+
+/** Box around a jam: its stretch's two stops plus the jam point, lightly padded. */
+export function jamBounds(
+  jam: { edge: string; lat: number; lon: number },
+  topo: Topology | null,
+): Bounds | null {
+  const pts: { lat: number; lon: number }[] = [];
+  if (Number.isFinite(Number(jam.lat)) && Number.isFinite(Number(jam.lon))) {
+    pts.push({ lat: Number(jam.lat), lon: Number(jam.lon) });
+  }
+  const edge = topo?.edges.find((e) => e.id === jam.edge);
+  if (edge && topo) {
+    for (const id of [edge.from, edge.to]) {
+      const stop = topo.stops.find((x) => x.id === id);
+      if (stop) pts.push({ lat: stop.lat, lon: stop.lon });
+    }
+  }
+  if (pts.length === 0) return null;
+  const lats = pts.map((q) => q.lat);
+  const lons = pts.map((q) => q.lon);
+  // ~250 m of context each side so the queue behind the jam is in frame too.
+  const padLat = 0.0022;
+  const padLon = 0.0035;
+  return {
+    sw: { lat: Math.min(...lats) - padLat, lon: Math.min(...lons) - padLon },
+    ne: { lat: Math.max(...lats) + padLat, lon: Math.max(...lons) + padLon },
+  };
 }
 
 export function meanStop(
