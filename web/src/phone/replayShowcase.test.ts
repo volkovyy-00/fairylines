@@ -12,9 +12,10 @@ import type { JamFile } from './types';
 const featuredStart = Date.parse('2026-12-02T10:04:00+01:00');
 
 describe('replayShowcase', () => {
-  it('derives Demo 2 Dec 09:50 from featured start − 14 min', () => {
+  it('derives demo start ~14 min before featured and labels the jam day', () => {
     const start = demoReplayStartMs(featuredStart);
-    expect(demoReplayLabel(start)).toBe('Demo: 2 Dec 09:50');
+    expect(start).toBe(Date.parse('2026-12-02T09:50:00+01:00'));
+    expect(demoReplayLabel(start)).toBe('Watch the 2 Dec jam build up');
   });
 
   it('formats jam opened toast with human names', () => {

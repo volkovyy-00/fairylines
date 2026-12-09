@@ -5,7 +5,7 @@
  */
 
 import { jamActiveAt, jamTimeMs } from './blownMarks';
-import { fmtDMon, fmtHm } from './format';
+import { fmtDMon } from './format';
 import type { MapJam } from './mapTypes';
 import { pickObservedMinute } from './observedAt';
 import { resolveJamStopNames } from './recentJams';
@@ -37,11 +37,15 @@ export function demoReplayStartMs(featuredStartMs: number, leadMs = DEMO_LEAD_MS
   return Math.floor(raw / step) * step;
 }
 
-/** Sheet / link label from a derived demo start instant. */
+/**
+ * LIVE sheet CTA for the featured-jam lead-in.
+ * Date comes from the demo start instant (derived at runtime — no typed event facts).
+ */
 export function demoReplayLabel(startMs: number): string {
-  if (!Number.isFinite(startMs)) return 'Demo';
-  const d = new Date(startMs);
-  return `Demo: ${fmtDMon(d)} ${fmtHm(d)}`;
+  if (!Number.isFinite(startMs)) return 'Watch the jam build up';
+  // Label the jam's day; startMs is detect−lead so add the lead back for the day stamp.
+  const jamDay = new Date(startMs + DEMO_LEAD_MS);
+  return `Watch the ${fmtDMon(jamDay)} jam build up`;
 }
 
 /** Toast copy: "Jam opened · A → B · n trams" with human stop names. */

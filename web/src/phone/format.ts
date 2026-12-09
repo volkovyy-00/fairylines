@@ -179,6 +179,31 @@ export function humanEdgeLabel(
   return `${a} → ${b}`;
 }
 
+/** True for depot / garage stop names (Czech "Depo …"). */
+export function isDepotStopName(name: string | null | undefined): boolean {
+  if (name == null) return false;
+  return /^depo\b/i.test(name.trim());
+}
+
+/**
+ * Hide self-loop and depot jams from sheets/map
+ * (e.g. "Depo Hostivař → Depo Hostivař").
+ * Stop codes / missing names are not treated as self-loops.
+ */
+export function isHiddenJam(j: {
+  from_name?: string | null;
+  to_name?: string | null;
+}): boolean {
+  const from = (j.from_name ?? '').trim();
+  const to = (j.to_name ?? '').trim();
+  if (isDepotStopName(from) || isDepotStopName(to)) return true;
+  if (!from || !to) return false;
+  // Unresolved placeholders / stop codes are not real self-loops.
+  if (from === '…' || to === '…') return false;
+  if (looksLikeStopCode(from) || looksLikeStopCode(to)) return false;
+  return from === to;
+}
+
 /** Forecast honesty without a second MODELLED chip or raw ISO. */
 export function forecastMadeAtLabel(asof: string): string {
   const fromMark = fmtReplayMark(asof);
@@ -224,8 +249,14 @@ export function fmtReplayMark(
   return { day: fmtDMon(d), hm: fmtHm(d) };
 }
 
+/**
+ * Live detector open set (contracts/design/map-api.ts MapJam.state).
+ * INCIDENT / GROWING / CLEARING draw on the LIVE map; CLEARED never does.
+ */
 export function isOpenJam(state: string): boolean {
-  return state !== 'CLEARED';
+  return (
+    state === 'INCIDENT' || state === 'GROWING' || state === 'CLEARING'
+  );
 }
 
 export function haversineM(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {

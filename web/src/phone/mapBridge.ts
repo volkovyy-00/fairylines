@@ -3,7 +3,7 @@
  * Map implementation owned by 7.8; we only call the interface.
  */
 
-import { shortLine } from './format';
+import { isHiddenJam, isOpenJam, shortLine } from './format';
 import type {
   Bounds,
   MapApi,
@@ -43,21 +43,22 @@ export function sheetPadding(sheetPx: number, desktop = isDesktopSheet()): Paddi
   };
 }
 
+/** LIVE map/sheet: open detector jams only (never CLEARED / depot self-loops). */
+export function liveOpenJams(jams: LiveJam[]): LiveJam[] {
+  return jams.filter((j) => isOpenJam(j.state) && !isHiddenJam(j));
+}
+
 export function liveToMapJams(jams: LiveJam[]): MapJam[] {
-  return jams.map((j) => ({
+  // Defense in depth: never emit CLEARED bulbs even if a caller forgets to filter.
+  return liveOpenJams(jams).map((j) => ({
     jam_id: j.jam_id,
     edge: j.edge,
     severity: j.severity,
     lat: j.lat,
     lon: j.lon,
     area_name: j.area_name,
-    member_ids: j.state === 'CLEARED' ? [] : j.members,
-    state:
-      j.state === 'CLEARED'
-        ? 'cleared'
-        : j.state === 'CLEARING'
-          ? 'clearing'
-          : 'open',
+    member_ids: j.members,
+    state: j.state === 'CLEARING' ? ('clearing' as const) : ('open' as const),
   }));
 }
 
@@ -104,11 +105,14 @@ export function forecastToSnowdrift(forecast: Forecast, jamKey: string): Snowdri
 
 const prevFixes = new Map<string, PrevFix>();
 
-export function buildVehicleFrame(
+export type LiveMotionRow = MapVehicle & { fix_ts: number };
+
+/** Judge LIVE/REPLAY trams once; LIVE glide + buildVehicleFrame both use this. */
+export function judgeLiveTrams(
   live: LiveFile,
   incidents: LiveIncidents | null,
   dataMode: 'LIVE' | 'REPLAY',
-): VehicleFrame {
+): { vehicles: LiveMotionRow[]; flags: VehicleFrame['flags'] } {
   const stalled = incidents ? stalledMemberIds(incidents.jams) : new Set<string>();
   const noSignal = new Set(incidents?.no_signal ?? []);
   const nowEpoch =
@@ -116,7 +120,7 @@ export function buildVehicleFrame(
       ? Math.floor(Date.now() / 1000)
       : Math.floor(new Date(live.ts).getTime() / 1000);
 
-  const vehicles: MapVehicle[] = [];
+  const vehicles: LiveMotionRow[] = [];
   for (const v of live.v) {
     if (!isTram(v.vehicle_id)) continue;
     const prev = prevFixes.get(v.vehicle_id);
@@ -134,6 +138,7 @@ export function buildVehicleFrame(
       lon: v.lon,
       bearing: dataMode === 'REPLAY' ? null : v.bearing,
       state,
+      fix_ts: v.fix_ts,
     });
   }
 
@@ -146,11 +151,26 @@ export function buildVehicleFrame(
         }))
       : [];
 
-  return { mode: dataMode, ts: live.ts, vehicles, flags };
+  return { vehicles, flags };
+}
+
+export function buildVehicleFrame(
+  live: LiveFile,
+  incidents: LiveIncidents | null,
+  dataMode: 'LIVE' | 'REPLAY',
+): VehicleFrame {
+  const { vehicles, flags } = judgeLiveTrams(live, incidents, dataMode);
+  // Keep fix_ts on the runtime object (createMap reads it for per-tram glide).
+  return {
+    mode: dataMode,
+    ts: live.ts,
+    vehicles: vehicles as unknown as MapVehicle[],
+    flags,
+  };
 }
 
 export function openJamBounds(jams: LiveJam[]): Bounds | null {
-  const open = jams.filter((j) => j.state !== 'CLEARED');
+  const open = liveOpenJams(jams);
   if (open.length === 0) return null;
   let minLat = Infinity;
   let maxLat = -Infinity;

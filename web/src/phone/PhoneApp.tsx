@@ -46,6 +46,7 @@ import {
   fmtHm,
   humanEdgeLabel,
   humanStopLabel,
+  isHiddenJam,
   isOpenJam,
   parseTs,
   toCompactMark,
@@ -57,6 +58,7 @@ import {
   buildVehicleFrame,
   forecastToSnowdrift,
   jamFileToMapJam,
+  liveOpenJams,
   liveToMapJams,
   sheetPadding,
 } from './mapBridge';
@@ -167,8 +169,6 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const blownByIdRef = useRef<Map<string, ReplayBulbMark>>(new Map());
   /** First LIVE frame after leaving REPLAY/WHAT-IF places instantly. */
   const liveInstantRef = useRef(false);
-  /** Wall time of last LIVE setVehicles — slideMs matches real poll gap. */
-  const lastLivePushRef = useRef(0);
   const [jamFile, setJamFile] = useState<JamFile | null>(null);
   const [ownerFile, setOwnerFile] = useState<JamFile | null>(null);
   const [featuredFile, setFeaturedFile] = useState<JamFile | null>(null);
@@ -252,15 +252,17 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
 
   const flyToJamPoint = useCallback(
     (m: MapApi, jamId: string, lat: number, lon: number) => {
+      const la = Number(lat);
+      const lo = Number(lon);
+      if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
       m.setBlock(null);
       m.setSelection({ kind: 'jam', id: jamId });
-      m.fitBounds(
-        {
-          sw: { lat: lat - 0.002, lon: lon - 0.003 },
-          ne: { lat: lat + 0.002, lon: lon + 0.003 },
-        },
-        sheetPadding(sheetPx('half', true)),
-      );
+      // flyTo avoids fitBounds NaN when the sheet/map size is mid-transition.
+      try {
+        m.flyTo({ lat: la, lon: lo }, 14);
+      } catch {
+        /* map not ready — ignore */
+      }
     },
     [],
   );
@@ -269,7 +271,8 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     (jamId: string, map?: MapApi | null) => {
       setPendingBlock(null);
       setSelectedId(jamId);
-      setClock({ jam: jamId, block: null, min: null });
+      // LIVE pick: clear t so badge/sheet stay LIVE (never keep a stale replay mark).
+      setClock({ jam: jamId, t: null, block: null, min: null });
       setHeight('half');
       const m = map ?? mapRef.current;
       const jam = incidentsRef.current?.jams.find((j) => j.jam_id === jamId);
@@ -639,12 +642,12 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   }, [replay, rewind.index, rewind.valueMs, rewind]);
 
   useEffect(() => {
-    if (clockState.jam) {
-      setSelectedId(clockState.jam);
-      return;
-    }
     // Day switch / clear jam in REPLAY: drop card, Snowdrift, ring (addendum E).
     if (replay) {
+      if (clockState.jam) {
+        setSelectedId(clockState.jam);
+        return;
+      }
       setSelectedId(null);
       setJamFile(null);
       setOwnerFile(null);
@@ -654,26 +657,48 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       map?.setJams([]);
       return;
     }
-    // LIVE after a failed day-pick bounce: drop stale replay card / MODELLED.
-    if (selectedId) {
+
+    // LIVE: only open detector jams. Drop orphan ?jam= (featured/deep-link without t)
+    // so the sheet never sticks on Demo/OBSERVED/Snowdrift from a past jam.
+    const clearStaleLiveSelection = () => {
+      setSelectedId(null);
+      setJamFile(null);
+      setOwnerFile(null);
+      const map = mapRef.current;
+      map?.setSnowdrift(null);
+      map?.setSelection(null);
+    };
+
+    if (clockState.jam) {
       const openLive = incidents?.jams.find(
-        (j) => j.jam_id === selectedId && isOpenJam(j.state),
+        (j) => j.jam_id === clockState.jam && isOpenJam(j.state) && !isHiddenJam(j),
       );
       if (!openLive) {
-        setSelectedId(null);
-        setJamFile(null);
-        setOwnerFile(null);
-        const map = mapRef.current;
-        map?.setSnowdrift(null);
-        map?.setSelection(null);
+        if (clockState.jam != null) setClock({ jam: null });
+        clearStaleLiveSelection();
+      } else {
+        setSelectedId(clockState.jam);
         return;
       }
     }
+
+    if (selectedId) {
+      const openLive = incidents?.jams.find(
+        (j) => j.jam_id === selectedId && isOpenJam(j.state) && !isHiddenJam(j),
+      );
+      if (!openLive) {
+        clearStaleLiveSelection();
+      } else {
+        return;
+      }
+    }
+
     if (!incidents) return;
-    if (selectedId) return;
-    const open = incidents.jams.find((j) => isOpenJam(j.state));
+    const open = incidents.jams.find(
+      (j) => isOpenJam(j.state) && !isHiddenJam(j),
+    );
     if (open) setSelectedId(open.jam_id);
-  }, [incidents, clockState.jam, selectedId, replay]);
+  }, [incidents, clockState.jam, selectedId, replay, setClock]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -809,6 +834,8 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
 
   // LIVE vehicles only — REPLAY frames are owned by L10 useRewind.
   // WHAT-IF freezes the frame at the consent-confirm moment and dims sparks.
+  // createMap glides each tram over its own fix_ts delta (10–60 s); unchanged
+  // fixes do not restart mid-glide.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -836,20 +863,26 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     map.setDataMode('LIVE');
     const instant = liveInstantRef.current;
     liveInstantRef.current = false;
-    const now = performance.now();
-    const gap = lastLivePushRef.current > 0 ? now - lastLivePushRef.current : 10_000;
-    lastLivePushRef.current = now;
-    // Glide between consecutive live fixes (clamp so a stalled tab does not tween for minutes).
-    const slideMs = instant ? 0 : Math.min(15_000, Math.max(2_000, gap));
+    // slideMs is a fallback hint; createMap prefers each tram's fix_ts delta.
     map.setVehicles(buildVehicleFrame(live, incidents, 'LIVE'), {
-      slideMs,
+      slideMs: instant ? 0 : 45_000,
     });
     // LIVE map: only open jams from the live detector (no past-jam bulbs).
-    map.setJams(liveToMapJams(incidents.jams.filter((j) => isOpenJam(j.state))));
-    if (jamFile) {
-      const fc = jamFile.forecasts.at(-1);
-      if (fc) map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
+    map.setJams(liveToMapJams(incidents.jams));
+    // Never draw a replay/featured Snowdrift while the clock says LIVE.
+    const liveOpenFile =
+      jamFile &&
+      jamFile.mode !== 'replay' &&
+      selectedId &&
+      jamFile.jam_id === selectedId
+        ? jamFile
+        : null;
+    if (liveOpenFile) {
+      const fc = liveOpenFile.forecasts.at(-1);
+      if (fc) map.setSnowdrift(forecastToSnowdrift(fc, liveOpenFile.jam_key));
       else map.setSnowdrift(null);
+    } else {
+      map.setSnowdrift(null);
     }
     if (selectedId) map.setSelection({ kind: 'jam', id: selectedId });
   }, [live, incidents, jamFile, selectedId, replay, blocking]);
@@ -891,7 +924,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   }, [live, nowTick]);
 
   const openJams = useMemo(
-    () => (incidents?.jams ?? []).filter((j) => isOpenJam(j.state)),
+    () => liveOpenJams(incidents?.jams ?? []),
     [incidents],
   );
   const hero: LiveJam | null = openJams[0] ?? null;
@@ -914,6 +947,19 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       flyToJamPoint(m, jamFile.jam_id, jamFile.lat, jamFile.lon);
     }
   }, [flyToJamPoint, jamFile, replay, selectJam, selectedLive]);
+
+  /** Fit the map to the jam whenever a replay jam file opens / changes. */
+  useEffect(() => {
+    if (!replay || !jamFile) return;
+    if (!Number.isFinite(jamFile.lat) || !Number.isFinite(jamFile.lon)) return;
+    const m = mapRef.current;
+    if (!m) return;
+    // Defer one frame so MapLibre has committed REPLAY mode / sheet padding.
+    const id = window.requestAnimationFrame(() => {
+      flyToJamPoint(m, jamFile.jam_id, jamFile.lat, jamFile.lon);
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [replay, jamFile?.jam_id, jamFile?.lat, jamFile?.lon, flyToJamPoint]);
 
   /** Handle time for observed[] bind — rewind ms, else URL t, else jam detect. */
   const replayHandleMs = useMemo(() => {
@@ -1104,6 +1150,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     return demoReplayStartMs(jamTimeMs(src));
   }, [featuredFile]);
 
+  /** LIVE-only CTA; hidden once inside the replay sheet. */
   const demoLabel = Number.isFinite(demoStartMs)
     ? demoReplayLabel(demoStartMs)
     : null;
@@ -1283,7 +1330,8 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 </button>
               ) : null}
 
-              {demoLabel ? (
+              {/* Demo lead-in lives only inside the REPLAY sheet — never on LIVE home. */}
+              {replay && demoLabel ? (
                 <button
                   type="button"
                   className="fl-jam-row fl-demo-link"
@@ -1293,7 +1341,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 </button>
               ) : null}
 
-              {selectedLive || jamFile ? (
+              {(replay && jamFile) ||
+              (!replay &&
+                selectedLive &&
+                isOpenJam(selectedLive.state) &&
+                !isHiddenJam(selectedLive)) ? (
                 <JamsHereSince
                   areaName={humanStopLabel(
                     jamFile?.area?.name ??
@@ -1342,14 +1394,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 </div>
               ) : null}
 
-              {!blocking && jamFile ? (
+              {!blocking &&
+              jamFile &&
+              (replay || jamFile.mode !== 'replay') ? (
                 <SnowdriftRow
                   forecast={jamFile.forecasts.at(-1) ?? null}
-                  observed={
-                    replay
-                      ? replayObserved
-                      : (jamFile.observed.at(-1) ?? null)
-                  }
                   asofLabel={
                     jamFile.mode === 'replay' &&
                     stats?.featured_jam_id === jamFile.jam_id &&
@@ -1360,9 +1409,14 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 />
               ) : null}
 
-              {card ? <IncidentCard card={card} /> : null}
+              {card && (replay || (jamFile && jamFile.mode !== 'replay')) ? (
+                <IncidentCard card={card} />
+              ) : null}
 
-              {selectedLive || jamFile ? (
+              {(replay && jamFile) ||
+              (!replay &&
+                selectedLive &&
+                isOpenJam(selectedLive.state)) ? (
                 <button
                   type="button"
                   className="fl-jam-row"
