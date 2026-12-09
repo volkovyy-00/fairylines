@@ -1,0 +1,10 @@
+{
+  "ts": "2026-12-02T10:05:00+01:00",
+  "feed_ok": true,
+  "detector_version": 1,
+  "jams": [],
+  "watch": [],
+  "no_signal": [],
+  "bus_stalled": [],
+  "tram_flags": []
+}

@@ -1,0 +1,107 @@
+# Record only (kickoff DECIDED 3.4): owner sets values by hand; no Blueprint apply.
+# Spec: contracts/components.md 7.11 + docs/PRE-DAY.md env lists.
+# API host used in rewrites: https://fairylines-api.onrender.com (kickoff 3.1).
+
+previews:
+  generation: off
+
+services:
+  - type: web
+    name: fairylines-api
+    runtime: python
+    plan: standard # 2c-4g on the day
+    region: frankfurt
+    autoDeployTrigger: off
+    healthCheckPath: /healthz
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT --workers 1
+    disk:
+      name: fairylines-data
+      mountPath: /var/data
+      sizeGB: 20
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DATA_DIR
+        value: /var/data
+      - key: RENDER_UPLOAD_TOKEN
+        generateValue: true
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: GOLEMIO_KEY
+        sync: false
+      - key: BETTERSTACK_TOKEN
+        sync: false
+      - key: BETTERSTACK_REQUESTER_EMAIL
+        sync: false
+      - key: BETTERSTACK_AUTOPOST
+        value: "false"
+      - key: BETTERSTACK_DRY_RUN
+        value: "true"
+      - key: BETTERSTACK_MIN_SEVERITY
+        value: major
+      - key: BETTERSTACK_MAX_OPEN
+        value: "3"
+      - key: BETTERSTACK_REHEARSAL
+        value: "false"
+      - key: BETTERSTACK_INCIDENT_URL
+        value: ""
+      # STRETCH (may stay empty)
+      - key: BETTERSTACK_TEAM_ID
+        value: ""
+      - key: BETTERSTACK_HEARTBEAT_URL
+        value: ""
+      - key: BETTERSTACK_STATUS_REPORTS
+        value: "false"
+      - key: BETTERSTACK_STATUS_PAGE_ID
+        value: ""
+      - key: BETTERSTACK_TRAM_RESOURCE_ID
+        value: ""
+
+  - type: web
+    name: fairylines-web
+    runtime: static
+    autoDeployTrigger: off
+    buildCommand: cd web && npm ci && npm run build
+    staticPublishPath: web/dist
+    routes:
+      # Rewrites to the API host (kickoff 3.1).
+      - type: rewrite
+        source: /api/*
+        destination: https://fairylines-api.onrender.com/api/*
+      - type: rewrite
+        source: /chunks/*
+        destination: https://fairylines-api.onrender.com/chunks/*
+      - type: rewrite
+        source: /live/*
+        destination: https://fairylines-api.onrender.com/live/*
+      - type: rewrite
+        source: /manifest.json
+        destination: https://fairylines-api.onrender.com/manifest.json
+      - type: rewrite
+        source: /events
+        destination: https://fairylines-api.onrender.com/events
+      # Domain attached: yes (kickoff 3.1) — /go 301.
+      - type: redirect
+        source: /go
+        destination: /
+        status: 301
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+      - path: /fonts/*
+        name: Content-Type
+        value: application/x-protobuf
+      - path: /fonts/*
+        name: Cache-Control
+        value: public, max-age=86400
+      - path: /sprites/*
+        name: Cache-Control
+        value: public, max-age=86400
+      - path: /prague.pmtiles
+        name: Cache-Control
+        value: public, max-age=86400

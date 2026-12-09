@@ -1,0 +1,34 @@
+{
+  "snapshots": 63057,
+  "positions": 33460208,
+  "stop_updates": 357852500,
+  "trips": 337099,
+  "days": 8,
+  "jams": 1,
+  "lead": {
+    "median_min": 11,
+    "n_with_alert": 1,
+    "n_jams": 1
+  },
+  "jams_per_day": [
+    {
+      "day": "2026-12-02",
+      "all": 1,
+      "owners": 1
+    }
+  ],
+  "jams_per_day_max": 1,
+  "first_ts": "2026-11-30T10:25:22+00:00",
+  "last_ts": "2026-12-07T22:40:18+00:00",
+  "build": "idle",
+  "detector_version": 1,
+  "feed_ok": true,
+  "featured_jam_id": "U529Z1P>U1074Z2P@20261202T090121Z",
+  "betterstack": {
+    "autopost": false,
+    "dry_run": true,
+    "paused": false,
+    "open_n": 0,
+    "breaker_tripped": false
+  }
+}

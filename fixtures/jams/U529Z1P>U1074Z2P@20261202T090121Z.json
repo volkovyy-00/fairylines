@@ -1,0 +1,170 @@
+{
+  "jam_id": "U529Z1P>U1074Z2P@20261202T090121Z",
+  "jam_key": "U529Z1P>U1074Z2P",
+  "kind": "replayed_detection",
+  "mode": "replay",
+  "detector_version": 1,
+  "from_name": "Palmovka",
+  "to_name": "Krejcárek",
+  "lat": 50.102474,
+  "lon": 14.473387,
+  "t_start": "2026-12-02T09:57:21+01:00",
+  "t_detect": "2026-12-02T10:01:21+01:00",
+  "t_clear": "2026-12-02T10:18:00+01:00",
+  "severity": {
+    "score": 8.5,
+    "level": "major"
+  },
+  "part_of": null,
+  "area": {
+    "name": "Palmovka",
+    "jam_ids": [
+      "U529Z1P>U1074Z2P@20261202T090121Z"
+    ],
+    "trams_n": 3,
+    "lines": [
+      "12",
+      "31",
+      "37"
+    ]
+  },
+  "transitions": [
+    {
+      "ts": "2026-12-02T10:01:21+01:00",
+      "state": "INCIDENT",
+      "signals": [
+        "E1",
+        "E2"
+      ]
+    },
+    {
+      "ts": "2026-12-02T10:10:00+01:00",
+      "state": "GROWING",
+      "signals": [
+        "E1",
+        "E2"
+      ]
+    },
+    {
+      "ts": "2026-12-02T10:15:00+01:00",
+      "state": "CLEARING",
+      "signals": [
+        "E1",
+        "E2"
+      ]
+    },
+    {
+      "ts": "2026-12-02T10:18:00+01:00",
+      "state": "CLEARED",
+      "signals": [
+        "E1",
+        "E2"
+      ]
+    }
+  ],
+  "observed": [
+    {
+      "ts": "2026-12-02T10:01:00+01:00",
+      "n_queued": 2,
+      "vehicles": [
+        "service-0-9524",
+        "service-0-8280",
+        "service-0-9507"
+      ],
+      "lines": [
+        "12",
+        "31",
+        "37"
+      ]
+    },
+    {
+      "ts": "2026-12-02T10:10:00+01:00",
+      "n_queued": 2,
+      "vehicles": [
+        "service-0-9524",
+        "service-0-8280",
+        "service-0-9507"
+      ],
+      "lines": [
+        "12",
+        "31",
+        "37"
+      ]
+    }
+  ],
+  "forecasts": [
+    {
+      "asof": "2026-12-02T10:01:21+01:00",
+      "delay_source": "timetable",
+      "frames": [
+        {
+          "plus_min": 0,
+          "held": 2,
+          "edges": [
+            "U529Z1P>U1074Z2P"
+          ],
+          "lines": [
+            "12",
+            "31"
+          ],
+          "queue_m": 70.0
+        },
+        {
+          "plus_min": 10,
+          "held": 4,
+          "edges": [
+            "U529Z1P>U1074Z2P"
+          ],
+          "lines": [
+            "12",
+            "31"
+          ],
+          "queue_m": 140.0
+        },
+        {
+          "plus_min": 20,
+          "held": 5,
+          "edges": [
+            "U529Z1P>U1074Z2P"
+          ],
+          "lines": [
+            "12",
+            "31"
+          ],
+          "queue_m": 175.0
+        },
+        {
+          "plus_min": 30,
+          "held": 3,
+          "edges": [
+            "U529Z1P>U1074Z2P"
+          ],
+          "lines": [
+            "12",
+            "31"
+          ],
+          "queue_m": 105.0
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "ts": "2026-12-02T10:01:21+01:00",
+      "type": "create",
+      "title": "Palmovka → Krejcárek",
+      "body": "Replayed detection fixture.",
+      "sent": false
+    }
+  ],
+  "official": {
+    "alert_id": "alert-6158adb7-4a86-44d5-83f3-ebfec75bcf50",
+    "first_seen": "2026-12-02T10:12:44+01:00",
+    "alert_start": 1796201640,
+    "match": "stop",
+    "outcome": "A",
+    "lead_min": 11,
+    "lead_s": 683
+  },
+  "betterstack": null
+}

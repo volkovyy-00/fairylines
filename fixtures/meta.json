@@ -1,0 +1,12 @@
+{
+  "sample_day": "2026-12-02",
+  "sample_jam_id": "U529Z1P>U1074Z2P@20261202T090121Z",
+  "sample_hours_utc": [
+    "07",
+    "08",
+    "09",
+    "10"
+  ],
+  "samples_root": "samples/",
+  "notes": "Parquet and GTFS stay in samples/; fixtures/ holds small derived API bodies for mocks and schema tests (kickoff 3.2)."
+}

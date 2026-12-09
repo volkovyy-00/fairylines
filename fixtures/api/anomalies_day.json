@@ -1,0 +1,33 @@
+{
+  "day": "2026-12-02",
+  "partial": false,
+  "jams": [
+    {
+      "jam_id": "U529Z1P>U1074Z2P@20261202T090121Z",
+      "edge": "U529Z1P>U1074Z2P",
+      "from_name": "Palmovka",
+      "to_name": "Krejcárek",
+      "t_start": "2026-12-02T09:57:21+01:00",
+      "t_detect": "2026-12-02T10:01:21+01:00",
+      "t_clear": "2026-12-02T10:18:00+01:00",
+      "n_queued": 2,
+      "lines": [
+        "12",
+        "31",
+        "37"
+      ],
+      "severity": "major",
+      "severity_score": 8.5,
+      "part_of": null,
+      "kind": "replayed_detection",
+      "area_name": "Palmovka"
+    }
+  ],
+  "door": "U529Z1P>U1074Z2P@20261202T090121Z",
+  "gaps": [
+    {
+      "from": "2026-12-02T07:48:59+01:00",
+      "to": "2026-12-02T07:50:00+01:00"
+    }
+  ]
+}
