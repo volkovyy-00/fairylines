@@ -619,11 +619,17 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
 
               {replay ? (
                 <div className="slot-rewind-half" data-slot="rewind-half">
-                  <RewinderHalf
-                    rewind={rewind}
-                    today={today}
-                    ready={stats?.first_ts != null}
-                  />
+                  {rewind.index == null ? (
+                    <p className="fl-history-status" role="status">
+                      History loading…
+                    </p>
+                  ) : (
+                    <RewinderHalf
+                      rewind={rewind}
+                      today={today}
+                      ready={stats?.first_ts != null}
+                    />
+                  )}
                 </div>
               ) : null}
 
@@ -656,11 +662,17 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
               {height === 'full' ? (
                 <>
                   <div className="slot-rewind-full" data-slot="rewind-full">
-                    <RewinderFull
-                      rewind={rewind}
-                      today={today}
-                      ready={stats?.first_ts != null}
-                    />
+                    {rewind.index == null ? (
+                      <p className="fl-history-status" role="status">
+                        History loading…
+                      </p>
+                    ) : (
+                      <RewinderFull
+                        rewind={rewind}
+                        today={today}
+                        ready={stats?.first_ts != null}
+                      />
+                    )}
                   </div>
                   {stats ? <CountersRow stats={stats} /> : null}
                   <About />

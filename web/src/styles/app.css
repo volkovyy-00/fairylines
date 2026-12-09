@@ -62,6 +62,18 @@ body {
   pointer-events: auto;
 }
 
+/* Wide: keep phone slot docked right so the map centre stays clear. */
+@media (min-width: 900px) {
+  .slot-phone {
+    left: auto;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--sheet-w);
+    transform: none;
+  }
+}
+
 .slot-panels {
   position: absolute;
   inset: 0;

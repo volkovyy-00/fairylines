@@ -1,7 +1,7 @@
-import { fmtDMon } from '../format';
+import { fmtCompactCount, fmtCount, fmtDMon } from '../format';
 import type { Stats } from '../types';
 
-/** Sketch 8 counters — exact strings from phone-sketches.md / DESIGN.md */
+/** Sketch 8 counters — DESIGN.md labels on snapshot/position totals. */
 export function CountersRow({ stats }: { stats: Stats }) {
   if (stats.first_ts == null) return null;
   const first = fmtDMon(stats.first_ts);
@@ -10,12 +10,14 @@ export function CountersRow({ stats }: { stats: Stats }) {
   return (
     <section className="fl-counters" aria-label="Recording counters">
       <p>
-        {stats.snapshots} · {stats.positions} · {stats.days} days since {first}
+        {fmtCount(stats.snapshots)} snapshots · {fmtCompactCount(stats.positions)}{' '}
+        positions · {stats.days} days since {first}
       </p>
-      <p>{stats.jams} jams detected</p>
+      <p>{fmtCount(stats.jams)} jams detected</p>
       {leadN >= 1 && median != null ? (
         <p>
-          median lead {median} min · {leadN} of {stats.jams} with an alert naming the stop
+          median lead {median} min · {leadN} of {fmtCount(stats.jams)} with an alert
+          naming the stop
         </p>
       ) : null}
     </section>

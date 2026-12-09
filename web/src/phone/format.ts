@@ -95,6 +95,25 @@ export function fmtQueueM(m: number): string {
   return `${(m / 1000).toFixed(1)} km`;
 }
 
+/** Whole counts with grouping: 68915 → "68,915". */
+export function fmtCount(n: number): string {
+  return Math.round(n).toLocaleString('en-US');
+}
+
+/**
+ * Large counters for the About/counters row.
+ * ≥1M → one-decimal millions ("36.7M"); else grouped digits.
+ */
+export function fmtCompactCount(n: number): string {
+  const abs = Math.abs(n);
+  if (abs >= 1_000_000) {
+    const m = n / 1_000_000;
+    const body = Math.abs(m) >= 100 ? Math.round(m).toString() : m.toFixed(1).replace(/\.0$/, '');
+    return `${body}M`;
+  }
+  return fmtCount(n);
+}
+
 /** Lead outcome on-screen strings — placeholders.md §6 only. */
 export function leadOutcomeLine(
   outcome: 'A' | 'B' | 'R' | 'C' | 'D',
