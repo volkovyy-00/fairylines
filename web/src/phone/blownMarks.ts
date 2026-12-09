@@ -1,29 +1,70 @@
 /**
- * LIVE jam bulbs: last N days of history marks, aggregated by segment.
- * Size = how many times that edge jammed; click target = most recent jam
- * (featured jam wins on its edge). No event ids hardcoded.
+ * REPLAY jam bulbs: jams that were open at the replayed instant.
+ * LIVE uses only the live detector open set (setJams) — never this list.
+ * Featured door stays a sheet hero button, not a pulsing LIVE bulb.
  */
 
 import { fmtDMon, fmtHm, pragueParts, parseTs } from './format';
 
 export const BLOWN_WINDOW_DAYS = 10;
+/** Jump (no tween) when a matched vehicle moved farther than this. */
+export const TRAM_JUMP_M = 300;
 
-export type BlownSourceJam = {
+export type ReplayJamSource = {
   jam_id: string;
   edge: string;
+  t_start: string;
   t_detect: string;
+  /** ISO string, epoch seconds/ms, or null while still open. */
+  t_clear: string | number | null;
+  lat?: number;
+  lon?: number;
 };
 
-export type BlownMark = {
+export type ReplayBulbMark = {
   jam_id: string;
   edge: string;
   count: number;
   t_detect: string;
+  t_start: string;
   featured: boolean;
   label: string | null;
   lat?: number;
   lon?: number;
 };
+
+/** Parse ISO / epoch-seconds / epoch-ms to epoch ms. */
+export function jamTimeMs(value: string | number | Date | null | undefined): number {
+  if (value == null) return NaN;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return NaN;
+    // Seconds vs ms: detector clears are epoch seconds (~1.7e9).
+    return value < 1e12 ? value * 1000 : value;
+  }
+  const trimmed = value.trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) return NaN;
+    return n < 1e12 ? n * 1000 : n;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+/** True when jam covers `atMs` (t_start ≤ at < t_clear, or still open). */
+export function jamActiveAt(
+  jam: { t_start: string; t_clear: string | number | null },
+  atMs: number,
+): boolean {
+  if (!Number.isFinite(atMs)) return false;
+  const start = jamTimeMs(jam.t_start);
+  if (!Number.isFinite(start) || atMs < start) return false;
+  if (jam.t_clear == null) return true;
+  const clear = jamTimeMs(jam.t_clear);
+  if (!Number.isFinite(clear)) return true;
+  return atMs < clear;
+}
 
 /** Prague calendar YYYY-MM-DD. */
 export function pragueDayKey(isoOrDate: string | Date): string {
@@ -44,102 +85,55 @@ export function lastPragueDays(now: Date, days: number): Set<string> {
   return out;
 }
 
-/** "Biggest jam · 2 Dec 10:04" from the jam's own detect time. */
+/** Sheet / map label: "Replay biggest jam · 2 Dec 10:04". */
+export function replayBiggestJamLabel(tDetect: string): string {
+  return `Replay biggest jam · ${fmtDMon(tDetect)} ${fmtHm(tDetect)}`;
+}
+
+/** @deprecated use replayBiggestJamLabel — kept for any stray imports during revise. */
 export function biggestJamLabel(tDetect: string): string {
-  return `Biggest jam · ${fmtDMon(tDetect)} ${fmtHm(tDetect)}`;
+  return replayBiggestJamLabel(tDetect);
 }
 
 /**
- * One blown bulb per edge that jammed in the window.
- * Featured edge uses featuredJamId + label from featuredTDetect.
+ * One bulb per jam open at `atMs`. No featured pulse — featured is the sheet CTA.
  */
-export function buildBlownMarks(
-  jams: BlownSourceJam[],
-  opts: {
-    now?: Date;
-    windowDays?: number;
-    featuredJamId?: string | null;
-    featuredTDetect?: string | null;
-    featuredLat?: number | null;
-    featuredLon?: number | null;
-  } = {},
-): BlownMark[] {
-  const now = opts.now ?? new Date();
-  const windowDays = opts.windowDays ?? BLOWN_WINDOW_DAYS;
-  const days = lastPragueDays(now, windowDays);
-  const featuredId = opts.featuredJamId ?? null;
-  const featuredT = opts.featuredTDetect ?? null;
-  const featuredLat = opts.featuredLat ?? null;
-  const featuredLon = opts.featuredLon ?? null;
-
-  type Acc = { count: number; jam_id: string; t_detect: string; tMs: number };
-  const byEdge = new Map<string, Acc>();
-
+export function buildReplayBulbs(
+  jams: ReplayJamSource[],
+  atMs: number,
+): ReplayBulbMark[] {
+  if (!Number.isFinite(atMs)) return [];
+  const out: ReplayBulbMark[] = [];
+  const seen = new Set<string>();
   for (const j of jams) {
     if (!j.edge || !j.jam_id) continue;
-    if (!days.has(pragueDayKey(j.t_detect))) continue;
-    const tMs = parseTs(j.t_detect).getTime();
-    if (Number.isNaN(tMs)) continue;
-    const prev = byEdge.get(j.edge);
-    if (!prev) {
-      byEdge.set(j.edge, {
-        count: 1,
-        jam_id: j.jam_id,
-        t_detect: j.t_detect,
-        tMs,
-      });
-      continue;
-    }
-    prev.count += 1;
-    // Prefer the featured jam as the click target on its edge.
-    if (featuredId && j.jam_id === featuredId) {
-      prev.jam_id = j.jam_id;
-      prev.t_detect = j.t_detect;
-      prev.tMs = tMs;
-    } else if (!featuredId || prev.jam_id !== featuredId) {
-      if (tMs >= prev.tMs) {
-        prev.jam_id = j.jam_id;
-        prev.t_detect = j.t_detect;
-        prev.tMs = tMs;
-      }
-    }
-  }
-
-  // Ensure featured appears even if its day fell outside a short fixture window.
-  if (featuredId && featuredT) {
-    const edge = featuredId.split('@')[0] ?? '';
-    if (edge.includes('>')) {
-      const prev = byEdge.get(edge);
-      const tMs = parseTs(featuredT).getTime();
-      if (!prev) {
-        byEdge.set(edge, {
-          count: 1,
-          jam_id: featuredId,
-          t_detect: featuredT,
-          tMs,
-        });
-      } else {
-        prev.jam_id = featuredId;
-        prev.t_detect = featuredT;
-        prev.tMs = tMs;
-      }
-    }
-  }
-
-  const marks: BlownMark[] = [];
-  for (const [edge, acc] of byEdge) {
-    const featured = featuredId != null && acc.jam_id === featuredId;
-    marks.push({
-      jam_id: acc.jam_id,
-      edge,
-      count: acc.count,
-      t_detect: acc.t_detect,
-      featured,
-      label: featured && featuredT ? biggestJamLabel(featuredT) : null,
-      ...(featured && featuredLat != null && featuredLon != null
-        ? { lat: featuredLat, lon: featuredLon }
+    if (seen.has(j.jam_id)) continue;
+    if (!jamActiveAt(j, atMs)) continue;
+    seen.add(j.jam_id);
+    out.push({
+      jam_id: j.jam_id,
+      edge: j.edge,
+      count: 1,
+      t_detect: j.t_detect,
+      t_start: j.t_start,
+      featured: false,
+      label: null,
+      ...(typeof j.lat === 'number' && typeof j.lon === 'number'
+        ? { lat: j.lat, lon: j.lon }
         : {}),
     });
   }
-  return marks;
+  return out;
+}
+
+/**
+ * LIVE sheet copy when the detector reports no open jam.
+ * Uses `/api/stats`.jams (whole recording ≈ last 10 days).
+ */
+export function noJamStatusLine(jamsLastDays: number | null | undefined): string {
+  if (jamsLastDays == null || !Number.isFinite(jamsLastDays)) {
+    return 'No tram jam right now';
+  }
+  const n = Math.max(0, Math.round(jamsLastDays));
+  return `No tram jam right now · ${n} jams in the last 10 days`;
 }

@@ -32,8 +32,12 @@ import {
   blockConsentLabel,
   type PendingBlock,
 } from './blockConsent';
-import { buildBlownMarks, type BlownMark } from './blownMarks';
-import { fmtDMon, fmtHm, isOpenJam, toCompactMark } from './format';
+import {
+  buildReplayBulbs,
+  replayBiggestJamLabel,
+  type ReplayBulbMark,
+} from './blownMarks';
+import { fmtHm, isOpenJam, toCompactMark } from './format';
 import { buildCard } from './incident/cardCopy';
 import { IncidentCard } from './incident/IncidentCard';
 import {
@@ -118,7 +122,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const [todayJams, setTodayJams] = useState<HistoryJamMark[]>([]);
   const [areaMarks, setAreaMarks] = useState<AreaJamDot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const blownByIdRef = useRef<Map<string, BlownMark>>(new Map());
+  const blownByIdRef = useRef<Map<string, ReplayBulbMark>>(new Map());
+  /** First LIVE frame after leaving REPLAY/WHAT-IF places instantly. */
+  const liveInstantRef = useRef(false);
   const [jamFile, setJamFile] = useState<JamFile | null>(null);
   const [ownerFile, setOwnerFile] = useState<JamFile | null>(null);
   const [featuredFile, setFeaturedFile] = useState<JamFile | null>(null);
@@ -358,51 +364,81 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     };
   }, [history]);
 
-  const blownMarks = useMemo(
-    () =>
-      buildBlownMarks(
-        [...(history?.jams ?? []), ...todayJams],
-        {
-          featuredJamId: stats?.featured_jam_id ?? null,
-          featuredTDetect: featuredFile?.t_detect ?? null,
-          featuredLat: featuredFile?.lat ?? null,
-          featuredLon: featuredFile?.lon ?? null,
-        },
-      ),
-    [
-      history,
-      todayJams,
-      stats?.featured_jam_id,
-      featuredFile?.t_detect,
-      featuredFile?.lat,
-      featuredFile?.lon,
-    ],
-  );
+  /** Past jams only in REPLAY: bulbs for jams active at the replayed clock. */
+  const replayBulbs = useMemo(() => {
+    if (!replay || rewind.valueMs <= 0) return [] as ReplayBulbMark[];
+    const dayJams = rewind.anomalies?.jams ?? [];
+    const hist = history?.jams ?? [];
+    const byId = new Map<
+      string,
+      {
+        jam_id: string;
+        edge: string;
+        t_start: string;
+        t_detect: string;
+        t_clear: string | number | null;
+        lat?: number;
+        lon?: number;
+      }
+    >();
+    for (const j of [...hist, ...todayJams, ...dayJams]) {
+      byId.set(j.jam_id, {
+        jam_id: j.jam_id,
+        edge: j.edge,
+        t_start: j.t_start,
+        t_detect: j.t_detect,
+        t_clear: j.t_clear,
+      });
+    }
+    // Prefer featured jam file coords when selected (edge may be missing today).
+    const sources = [...byId.values()].map((j) => {
+      if (featuredFile && j.jam_id === featuredFile.jam_id) {
+        return {
+          ...j,
+          lat: featuredFile.lat,
+          lon: featuredFile.lon,
+        };
+      }
+      if (jamFile && j.jam_id === jamFile.jam_id) {
+        return { ...j, lat: jamFile.lat, lon: jamFile.lon };
+      }
+      return j;
+    });
+    return buildReplayBulbs(sources, rewind.valueMs);
+  }, [
+    replay,
+    rewind.valueMs,
+    rewind.anomalies,
+    history,
+    todayJams,
+    featuredFile,
+    jamFile,
+  ]);
 
   useEffect(() => {
-    blownByIdRef.current = new Map(blownMarks.map((m) => [m.jam_id, m]));
-  }, [blownMarks]);
+    blownByIdRef.current = new Map(replayBulbs.map((m) => [m.jam_id, m]));
+  }, [replayBulbs]);
 
-  // LIVE only: feed last-10-days blown bulbs; clear in REPLAY / WHAT-IF.
+  // LIVE: no past-jam bulbs. REPLAY: bulbs for jams open at replayed time.
   useEffect(() => {
     const map = mapApi ?? mapRef.current;
     if (!map) return;
-    if (replay || blocking) {
+    if (!replay || blocking) {
       map.setBlownBulbs([]);
       return;
     }
     map.setBlownBulbs(
-      blownMarks.map((m) => ({
+      replayBulbs.map((m) => ({
         jam_id: m.jam_id,
         edge: m.edge,
         count: m.count,
-        featured: m.featured,
-        label: m.label,
+        featured: false,
+        label: null,
         lat: m.lat,
         lon: m.lon,
       })),
     );
-  }, [blownMarks, replay, blocking, mapApi]);
+  }, [replayBulbs, replay, blocking, mapApi]);
 
   useEffect(() => {
     if (clockState.jam) {
@@ -546,11 +582,13 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     const map = mapRef.current;
     if (!map) return;
     if (replay) {
+      liveInstantRef.current = true;
       frozenLiveRef.current = null;
       map.setTramDim(false);
       return;
     }
     if (blocking) {
+      liveInstantRef.current = true;
       if (!frozenLiveRef.current && live) frozenLiveRef.current = live;
       const snap = frozenLiveRef.current;
       if (!snap || !incidents) return;
@@ -565,10 +603,13 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     map.setTramDim(false);
     if (!live || !incidents) return;
     map.setDataMode('LIVE');
+    const instant = liveInstantRef.current;
+    liveInstantRef.current = false;
     map.setVehicles(buildVehicleFrame(live, incidents, 'LIVE'), {
-      slideMs: 10_000,
+      slideMs: instant ? 0 : 10_000,
     });
-    map.setJams(liveToMapJams(incidents.jams));
+    // LIVE map: only open jams from the live detector (no past-jam bulbs).
+    map.setJams(liveToMapJams(incidents.jams.filter((j) => isOpenJam(j.state))));
     if (jamFile) {
       const fc = jamFile.forecasts.at(-1);
       if (fc) map.setSnowdrift(forecastToSnowdrift(fc, jamFile.jam_key));
@@ -688,15 +729,21 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     setSliderMin(0);
     setHeight('peek');
     frozenLiveRef.current = null;
+    liveInstantRef.current = true;
     const map = mapRef.current;
     if (!map) return;
     map.setBlock(null);
     map.setSnowdrift(null);
     map.setSelection(null);
+    map.setBlownBulbs([]);
     map.setTramDim(false);
     map.setDataMode('LIVE');
-    // blown bulbs re-applied by LIVE effect once replay clears
   }, [rewind]);
+
+  /** LIVE empty CTA: open the rewinder (full sheet). */
+  const openRewinder = useCallback(() => {
+    setHeight('full');
+  }, []);
 
   const pinnedPreset =
     presets.find((p) => p.id === PINNED_PRESET_ID) ?? presets[0] ?? null;
@@ -839,6 +886,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 openCount={replay ? 0 : openJams.length}
                 tramLabel={tramLabel}
                 observed={Boolean(replay && replayHeroJam)}
+                jamsLastDays={
+                  !replay && openJams.length === 0 ? (stats?.jams ?? null) : null
+                }
               />
 
               {!replay &&
@@ -850,14 +900,23 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                   />
                 ))}
 
+              {!replay && !hero ? (
+                <button
+                  type="button"
+                  className="fl-jam-row"
+                  onClick={openRewinder}
+                >
+                  Rewind to see them
+                </button>
+              ) : null}
+
               {!replay && !hero && stats?.featured_jam_id && featuredFile ? (
                 <button
                   type="button"
                   className="fl-jam-row"
                   onClick={replayFeatured}
                 >
-                  Replay {featuredFile.from_name} → {featuredFile.to_name} ·{' '}
-                  {fmtDMon(featuredFile.t_start)}
+                  {replayBiggestJamLabel(featuredFile.t_detect)}
                 </button>
               ) : null}
 

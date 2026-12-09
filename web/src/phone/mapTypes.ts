@@ -54,7 +54,7 @@ export type Selection =
   | { kind: 'stop'; id: string }
   | null;
 
-/** LIVE history bulbs aggregated by segment (size = jam count). */
+/** REPLAY bulbs for jams active at the replayed instant. */
 export interface BlownBulbMark {
   jam_id: string;
   edge: string;

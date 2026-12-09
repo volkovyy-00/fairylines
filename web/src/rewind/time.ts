@@ -2,9 +2,22 @@
 
 const PRAGUE = 'Europe/Prague';
 
-/** Parse any ISO / manifest timestamp to epoch ms. */
-export function parseIsoMs(iso: string): number {
-  const ms = Date.parse(iso);
+/**
+ * Parse any ISO / manifest timestamp to epoch ms.
+ * Also accepts epoch seconds or ms (anomaly `t_clear` may arrive as a number).
+ */
+export function parseIsoMs(iso: string | number): number {
+  if (typeof iso === 'number') {
+    if (!Number.isFinite(iso)) return NaN;
+    return iso < 1e12 ? iso * 1000 : iso;
+  }
+  const trimmed = String(iso).trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) return NaN;
+    return n < 1e12 ? n * 1000 : n;
+  }
+  const ms = Date.parse(trimmed);
   return Number.isFinite(ms) ? ms : NaN;
 }
 
