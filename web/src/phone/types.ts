@@ -236,18 +236,37 @@ export interface AnomalyDay {
 }
 
 /** Live file vehicle row (subset). */
+/** One decoded live row. Wire format is columnar (`fields` + `v` arrays); see openapi LiveFile. */
 export interface LiveVehicle {
   vehicle_id: string;
   route_id: string;
+  trip_id: string;
   lat: number;
   lon: number;
   bearing: number | null;
+  delay_s: number | null;
   fix_ts: number;
 }
+
+export const LIVE_FIELDS = [
+  'vehicle_id',
+  'route_id',
+  'trip_id',
+  'lat',
+  'lon',
+  'bearing',
+  'delay_s',
+  'fix_ts',
+] as const;
+
+export type LiveField = (typeof LIVE_FIELDS)[number];
 
 export interface LiveFile {
   mode: 'LIVE' | 'REPLAY';
   ts: string;
+  /** Column order of each `v` row on the wire; kept after decode for honesty. */
+  fields: readonly LiveField[];
+  /** Decoded object rows (never raw wire arrays). */
   v: LiveVehicle[];
 }
 

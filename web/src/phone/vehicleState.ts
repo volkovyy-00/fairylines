@@ -21,8 +21,8 @@ const STANDING_GAP_S = 150;
 const NO_SIGNAL_S = 300;
 const TRAM_PREFIX = 'service-0-';
 
-export function isTram(vehicleId: string): boolean {
-  return vehicleId.startsWith(TRAM_PREFIX);
+export function isTram(vehicleId: string | null | undefined): boolean {
+  return typeof vehicleId === 'string' && vehicleId.startsWith(TRAM_PREFIX);
 }
 
 export function stalledMemberIds(jams: LiveJam[]): Set<string> {
