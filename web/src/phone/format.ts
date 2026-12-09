@@ -148,6 +148,44 @@ export function shortLine(routeId: string): string {
   return routeId.startsWith('L') ? routeId.slice(1) : routeId;
 }
 
+/** True for Golemio-style stop / area codes (never show these in UI). */
+export function looksLikeStopCode(name: string): boolean {
+  const s = name.trim().replace(/^area:/i, '');
+  return /^U\d+(Z\d+P)?$/i.test(s);
+}
+
+/** Human stop label — never returns a stop id. */
+export function humanStopLabel(
+  raw: string | null | undefined,
+  fallback = 'This stop',
+): string {
+  if (raw == null) return fallback;
+  const t = raw.trim();
+  if (!t || looksLikeStopCode(t)) return fallback;
+  return t;
+}
+
+/** Human A → B for jam / consent titles. */
+export function humanEdgeLabel(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  fallback = 'This track',
+): string {
+  const a = humanStopLabel(from, '…');
+  const b = humanStopLabel(to, '…');
+  if (a === '…' && b === '…') return fallback;
+  if (b === '…') return a === '…' ? fallback : a;
+  if (a === '…') return b;
+  return `${a} → ${b}`;
+}
+
+/** Forecast honesty without a second MODELLED chip or raw ISO. */
+export function forecastMadeAtLabel(asof: string): string {
+  const fromMark = fmtReplayMark(asof);
+  if (fromMark) return `Forecast made at ${fromMark.hm}, ${fromMark.day}`;
+  return `Forecast made at ${fmtHm(asof)}, ${fmtDMon(asof)}`;
+}
+
 /** Encode jam_id for path/query: > → %3E, @ → %40 */
 export function encodeJamId(jamId: string): string {
   return jamId.replace(/>/g, '%3E').replace(/@/g, '%40');

@@ -330,10 +330,10 @@ export function addFairySourcesAndLayers(map: MlMap): void {
         'case',
         ['==', ['get', 'kind'], 'stuck'],
         '#FFD0D6',
-        '#8FD3FF',
+        '#E8F7FF',
       ],
       'text-halo-color': '#030408',
-      'text-halo-width': 1.5,
+      'text-halo-width': 2.2,
     },
     {
       layout: {
@@ -341,15 +341,15 @@ export function addFairySourcesAndLayers(map: MlMap): void {
         'text-size': [
           'case',
           ['==', ['get', 'kind'], 'stuck'],
+          16,
           15,
-          14,
         ],
         'text-font': ['Noto Sans Regular'],
         'text-offset': [
           'case',
           ['==', ['get', 'kind'], 'stuck'],
-          ['literal', [0, -1.2]],
-          ['literal', [0, 0]],
+          ['literal', [0, -1.4]],
+          ['literal', [0, -1.1]],
         ],
         'text-allow-overlap': true,
       },

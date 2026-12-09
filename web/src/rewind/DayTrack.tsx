@@ -1,5 +1,11 @@
-import type { AnomalyDay, AnomalyJam, Gap } from './types';
-import { parseIsoMs, snapTo5Min } from './time';
+import { isInsideGap, skipGapForward } from './gaps';
+import type { AnomalyDay, AnomalyJam, Gap, HistoryIndex } from './types';
+import {
+  ceilTo5Min,
+  parseDoorDetectMs,
+  parseIsoMs,
+  snapTo5Min,
+} from './time';
 import { TrackBar } from './TrackBar';
 
 export type DayTrackProps = {
@@ -56,4 +62,41 @@ export function DayTrack({
 /** Helper: start of a Prague day as epoch ms. */
 export function dayStartMs(day: string): number {
   return parseIsoMs(`${day}T00:00:00+01:00`);
+}
+
+/**
+ * Where a day-bulb tap should land: inside the recorded range for that day.
+ * Never returns a time before first_ts (floor snap would bounce LIVE).
+ * Prefers the day's door detect time when present.
+ */
+export function dayLandingMs(
+  day: string,
+  index: Pick<HistoryIndex, 'first_ts' | 'last_ts' | 'gaps' | 'days'>,
+): number | null {
+  const first = parseIsoMs(index.first_ts);
+  const last = parseIsoMs(index.last_ts);
+  if (!Number.isFinite(first) || !Number.isFinite(last) || last <= first) {
+    return null;
+  }
+
+  const start = dayStartMs(day);
+  const dayMeta = index.days.find((d) => d.day === day);
+  const doorMs = parseDoorDetectMs(dayMeta?.door ?? null);
+
+  let ms = doorMs != null && Number.isFinite(doorMs) ? doorMs : start;
+  if (ms < first) ms = first;
+  if (ms >= last) ms = Math.max(first, last - 10_000);
+
+  if (isInsideGap(ms, index.gaps)) {
+    const skipped = skipGapForward(ms, index.gaps, index.last_ts);
+    if (skipped == null) return null;
+    ms = skipped;
+  }
+
+  // URL compact mark uses 5-min bins; never write a mark before first_ts.
+  let mark = snapTo5Min(ms);
+  if (mark < first) mark = ceilTo5Min(first);
+  if (mark >= last) mark = snapTo5Min(last - 1);
+  if (mark < first || mark >= last) return null;
+  return mark;
 }

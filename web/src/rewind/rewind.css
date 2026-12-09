@@ -25,6 +25,7 @@
 }
 
 .fl-doors {
+  position: relative;
   display: flex;
   flex-direction: row;
   align-items: flex-end;
@@ -39,6 +40,29 @@
 
 .fl-doors::-webkit-scrollbar {
   display: none;
+}
+
+.fl-doors--scrollable::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: var(--s-1);
+  width: 28px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--sheet, #0b0f18));
+}
+
+.fl-doors__hint {
+  position: absolute;
+  right: 6px;
+  bottom: 0;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  pointer-events: none;
+  opacity: 0.85;
 }
 
 .fl-doors__cable {

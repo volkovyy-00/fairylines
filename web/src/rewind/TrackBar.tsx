@@ -14,7 +14,7 @@ export type TrackBarProps = {
   snap: (ms: number) => number;
   onSeek: (ms: number) => void;
   onJamTap: (jam: AnomalyJam) => void;
-  /** While dragging in CORE, map does not redraw until release (S1 is smooth preview). */
+  /** Pointer-up commit (URL snap); onSeek already live-scrubs the map ~5/s. */
   onDragEnd?: (ms: number) => void;
 };
 

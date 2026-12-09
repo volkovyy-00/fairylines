@@ -31,9 +31,9 @@ describe('blockConsentLabel', () => {
     expect(blockConsentLabel(pending, topo)).toBe('Palmovka → Krejcárek');
   });
 
-  it('falls back to edge codes when topology has no names', () => {
+  it('falls back to This track when topology has no names', () => {
     const pending: PendingBlock = { kind: 'edge', key: 'UA>UB' };
-    expect(blockConsentLabel(pending, null)).toBe('UA → UB');
+    expect(blockConsentLabel(pending, null)).toBe('This track');
   });
 
   it('uses the stop area name', () => {
@@ -41,8 +41,8 @@ describe('blockConsentLabel', () => {
     expect(blockConsentLabel(pending, topo)).toBe('Palmovka');
   });
 
-  it('falls back to the area code without the area: prefix', () => {
+  it('never shows a raw area stop code', () => {
     const pending: PendingBlock = { kind: 'stop_area', key: 'area:U580Z1P' };
-    expect(blockConsentLabel(pending, null)).toBe('U580Z1P');
+    expect(blockConsentLabel(pending, null)).toBe('This stop');
   });
 });

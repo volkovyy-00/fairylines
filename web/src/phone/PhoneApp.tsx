@@ -41,7 +41,15 @@ import {
   replayBiggestJamLabel,
   type ReplayBulbMark,
 } from './blownMarks';
-import { fmtHm, isOpenJam, parseTs, toCompactMark } from './format';
+import {
+  forecastMadeAtLabel,
+  fmtHm,
+  humanEdgeLabel,
+  humanStopLabel,
+  isOpenJam,
+  parseTs,
+  toCompactMark,
+} from './format';
 import { buildCard } from './incident/cardCopy';
 import { IncidentCard } from './incident/IncidentCard';
 import {
@@ -60,6 +68,7 @@ import {
 import {
   historyLoadStatus,
   pickRecentJams,
+  resolveJamStopNames,
   seeAllRewinderLabel,
 } from './recentJams';
 import {
@@ -241,6 +250,21 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     setHeight('half');
   }, [setClock]);
 
+  const flyToJamPoint = useCallback(
+    (m: MapApi, jamId: string, lat: number, lon: number) => {
+      m.setBlock(null);
+      m.setSelection({ kind: 'jam', id: jamId });
+      m.fitBounds(
+        {
+          sw: { lat: lat - 0.002, lon: lon - 0.003 },
+          ne: { lat: lat + 0.002, lon: lon + 0.003 },
+        },
+        sheetPadding(sheetPx('half', true)),
+      );
+    },
+    [],
+  );
+
   const selectJam = useCallback(
     (jamId: string, map?: MapApi | null) => {
       setPendingBlock(null);
@@ -250,18 +274,10 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       const m = map ?? mapRef.current;
       const jam = incidentsRef.current?.jams.find((j) => j.jam_id === jamId);
       if (m && jam) {
-        m.setBlock(null);
-        m.setSelection({ kind: 'jam', id: jamId });
-        m.fitBounds(
-          {
-            sw: { lat: jam.lat - 0.002, lon: jam.lon - 0.003 },
-            ne: { lat: jam.lat + 0.002, lon: jam.lon + 0.003 },
-          },
-          sheetPadding(sheetPx('half', true)),
-        );
+        flyToJamPoint(m, jamId, jam.lat, jam.lon);
       }
     },
-    [setClock],
+    [flyToJamPoint, setClock],
   );
 
   // Map bootstrap
@@ -638,6 +654,21 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       map?.setJams([]);
       return;
     }
+    // LIVE after a failed day-pick bounce: drop stale replay card / MODELLED.
+    if (selectedId) {
+      const openLive = incidents?.jams.find(
+        (j) => j.jam_id === selectedId && isOpenJam(j.state),
+      );
+      if (!openLive) {
+        setSelectedId(null);
+        setJamFile(null);
+        setOwnerFile(null);
+        const map = mapRef.current;
+        map?.setSnowdrift(null);
+        map?.setSelection(null);
+        return;
+      }
+    }
     if (!incidents) return;
     if (selectedId) return;
     const open = incidents.jams.find((j) => isOpenJam(j.state));
@@ -868,6 +899,22 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     incidents?.jams.find((j) => j.jam_id === selectedId) ?? hero;
   const otherOpen = openJams.filter((j) => j.jam_id !== (selectedLive?.jam_id ?? ''));
 
+  /** Show on map — live incident or loaded jam file (replay). */
+  const showOnMap = useCallback(() => {
+    const m = mapRef.current;
+    if (!m) return;
+    if (selectedLive && isOpenJam(selectedLive.state) && !replay) {
+      selectJam(selectedLive.jam_id);
+      return;
+    }
+    if (jamFile) {
+      setPendingBlock(null);
+      setSelectedId(jamFile.jam_id);
+      setHeight('half');
+      flyToJamPoint(m, jamFile.jam_id, jamFile.lat, jamFile.lon);
+    }
+  }, [flyToJamPoint, jamFile, replay, selectJam, selectedLive]);
+
   /** Handle time for observed[] bind — rewind ms, else URL t, else jam detect. */
   const replayHandleMs = useMemo(() => {
     if (!replay) return 0;
@@ -896,13 +943,24 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       observedStuckCount(obs) ||
       jamFile.area?.trams_n ||
       0;
+    const names = resolveJamStopNames(
+      {
+        edge: jamFile.jam_key,
+        from_name: jamFile.from_name,
+        to_name: jamFile.to_name,
+      },
+      topology,
+    );
     return {
       jam_id: jamFile.jam_id,
       state: jamFile.t_clear ? 'CLEARED' : 'INCIDENT',
       edge: jamFile.jam_key,
-      from_name: jamFile.from_name,
-      to_name: jamFile.to_name,
-      area_name: jamFile.area?.name ?? jamFile.from_name,
+      from_name: names.from_name,
+      to_name: names.to_name,
+      area_name: humanStopLabel(
+        jamFile.area?.name ?? names.from_name,
+        names.from_name,
+      ),
       lat: jamFile.lat,
       lon: jamFile.lon,
       t_start: jamFile.t_start,
@@ -920,7 +978,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       mode: jamFile.mode,
       incident_id: jamFile.betterstack?.incident_id ?? null,
     };
-  }, [replay, jamFile, replayObserved]);
+  }, [replay, jamFile, replayObserved, topology]);
 
   const tramsNow = useMemo(() => {
     if (replay) return rewind.vehicles.length;
@@ -1030,8 +1088,6 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     });
   }, [jamFile, stats?.featured_jam_id, ownerFile, incidents, selectedLive]);
 
-  const showModelled = Boolean(closure) || Boolean(jamFile?.forecasts.length);
-
   const replayFeatured = () => {
     const id = stats?.featured_jam_id;
     if (!id || !featuredFile) return;
@@ -1126,11 +1182,17 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
           ageS={ageS}
           replayTs={replayTs}
           speed={speedOf(clockState)}
-          modelled={showModelled}
           onExitWhatIf={blocking ? backToLive : undefined}
         />
       </div>
       <div ref={mapEl} className="fl-map slot-map" data-slot="map" aria-label="Map" />
+
+      {!topology ? (
+        <div className="fl-load-hint" role="status">
+          <p className="fl-load-hint__brand">Fairy Lines</p>
+          <p className="fl-load-hint__line">Loading tram lines…</p>
+        </div>
+      ) : null}
 
       <JamToast message={toastMsg} />
 
@@ -1147,7 +1209,9 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
           height={height}
           tallHalf={tallHalf}
           onHeight={setHeight}
-          pinned={height === 'peek' ? undefined : pinned}
+          pinned={
+            height === 'peek' || replay ? undefined : pinned
+          }
         >
           {blocking && closure ? (
             <ClosureSheet
@@ -1231,12 +1295,17 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
 
               {selectedLive || jamFile ? (
                 <JamsHereSince
-                  areaName={
+                  areaName={humanStopLabel(
                     jamFile?.area?.name ??
-                    selectedLive?.area_name ??
-                    jamFile?.from_name ??
-                    ''
-                  }
+                      selectedLive?.area_name ??
+                      jamFile?.from_name ??
+                      '',
+                    humanEdgeLabel(
+                      jamFile?.from_name ?? selectedLive?.from_name,
+                      jamFile?.to_name ?? selectedLive?.to_name,
+                      'This stop',
+                    ),
+                  )}
                   firstTs={stats?.first_ts ?? history?.first_ts ?? null}
                   marks={areaMarks}
                   selectedJamId={selectedId}
@@ -1254,7 +1323,8 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 />
               ) : null}
 
-              {replay ? (
+              {/* One Time/Play/speed set: half when not full; full sheet uses RewinderFull only. */}
+              {replay && height !== 'full' ? (
                 <div className="slot-rewind-half" data-slot="rewind-half">
                   {rewind.index == null ? (
                     halfHistoryStatus ? (
@@ -1284,7 +1354,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                     jamFile.mode === 'replay' &&
                     stats?.featured_jam_id === jamFile.jam_id &&
                     jamFile.forecasts.at(-1)
-                      ? `MODELLED · forecast as computed at ${jamFile.forecasts.at(-1)!.asof}`
+                      ? forecastMadeAtLabel(jamFile.forecasts.at(-1)!.asof)
                       : null
                   }
                 />
@@ -1296,7 +1366,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
                 <button
                   type="button"
                   className="fl-jam-row"
-                  onClick={() => selectedId && selectJam(selectedId)}
+                  onClick={showOnMap}
                 >
                   Show on map
                 </button>

@@ -77,6 +77,8 @@ export {
   parseIsoMs,
   pragueDay,
   pragueParts,
+  ceilTo5Min,
+  parseDoorDetectMs,
   snapTo10s,
   snapTo5Min,
   toCompactMark,
@@ -99,7 +101,7 @@ export type { TrackBarProps } from './TrackBar';
 export { RecordingTrack } from './RecordingTrack';
 export type { RecordingTrackProps } from './RecordingTrack';
 
-export { DayTrack, dayStartMs } from './DayTrack';
+export { DayTrack, dayLandingMs, dayStartMs } from './DayTrack';
 export type { DayTrackProps } from './DayTrack';
 
 export { PlayControls } from './PlayControls';

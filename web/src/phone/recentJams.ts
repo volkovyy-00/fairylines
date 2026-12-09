@@ -3,7 +3,12 @@
  * Marks come from GET /api/history/index; stop labels prefer topology names.
  */
 
-import { fmtDMon, fmtHm, parseTs } from './format';
+import {
+  fmtDMon,
+  fmtHm,
+  humanStopLabel,
+  parseTs,
+} from './format';
 import type { Topology } from './mapTypes';
 import type { HistoryJamMark } from './types';
 
@@ -21,43 +26,31 @@ export type RecentJamRow = {
   stuckLabel: string;
 };
 
-function looksLikeStopCode(name: string): boolean {
-  return /^U\d+Z\d+P$/i.test(name.trim());
-}
-
 function splitEdge(edge: string): [string, string] {
   const i = edge.indexOf('>');
   if (i < 0) return [edge, ''];
   return [edge.slice(0, i), edge.slice(i + 1)];
 }
 
-/** Prefer topology edge/stop names over raw stop codes on history marks. */
+/** Prefer topology edge/stop names; never return stop codes. */
 export function resolveJamStopNames(
   mark: Pick<HistoryJamMark, 'edge' | 'from_name' | 'to_name'>,
   topo: Topology | null,
 ): { from_name: string; to_name: string } {
   const edge = topo?.edges.find((e) => e.id === mark.edge);
   if (edge) {
-    const from =
-      (edge.from_name && edge.from_name.trim()) ||
-      edge.from ||
-      mark.from_name;
-    const to =
-      (edge.to_name && edge.to_name.trim()) || edge.to || mark.to_name;
-    return { from_name: from, to_name: to };
+    return {
+      from_name: humanStopLabel(edge.from_name || mark.from_name, '…'),
+      to_name: humanStopLabel(edge.to_name || mark.to_name, '…'),
+    };
   }
   const [fromId, toId] = splitEdge(mark.edge);
   const fromStop = topo?.stops.find((s) => s.id === fromId);
   const toStop = topo?.stops.find((s) => s.id === toId);
-  const from =
-    (fromStop?.name && fromStop.name.trim()) ||
-    (!looksLikeStopCode(mark.from_name) ? mark.from_name : fromId) ||
-    mark.from_name;
-  const to =
-    (toStop?.name && toStop.name.trim()) ||
-    (!looksLikeStopCode(mark.to_name) ? mark.to_name : toId) ||
-    mark.to_name;
-  return { from_name: from, to_name: to };
+  return {
+    from_name: humanStopLabel(fromStop?.name || mark.from_name, '…'),
+    to_name: humanStopLabel(toStop?.name || mark.to_name, '…'),
+  };
 }
 
 export function formatJamWhen(tDetect: string): string {

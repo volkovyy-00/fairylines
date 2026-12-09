@@ -58,7 +58,10 @@ function leadDetails(official: Official | null): string[] {
 
 function metaLine(file: JamFile, nQueued: number): string {
   const lines = file.observed.at(-1)?.lines ?? [];
-  return `${fmtHm(file.t_start)} · ${fmtHm(file.t_detect)} · ${nQueued} · ${lines.join(',')} · ${file.severity.level}`;
+  const linePart = lines.length ? ` · lines ${lines.join(', ')}` : '';
+  const stuck =
+    nQueued === 1 ? '1 tram' : `${Math.max(0, Math.round(nQueued))} trams`;
+  return `Detected ${fmtHm(file.t_detect)} · ${stuck}${linePart}`;
 }
 
 export function buildCard(
@@ -85,14 +88,7 @@ export function buildCard(
     file.mode === 'replay';
 
   if (isFeaturedReplay) {
-    const details: string[] = [];
-    if (file.betterstack?.incident_id) {
-      details.push('BETTER STACK INCIDENT');
-      details.push(`#${file.betterstack.incident_id} · ${file.betterstack.status}`);
-      details.push(`[REPLAY] CREATED ${file.betterstack.created_at}`);
-    }
-    details.push(...leadDetails(file.official));
-    details.push(metaLine(file, nQueued));
+    const details: string[] = [...leadDetails(file.official), metaLine(file, nQueued)];
     return {
       label: 'REPLAYED DETECTION',
       title: `Replayed jam · ${fmtEventDate(file.t_start)}`,
@@ -154,14 +150,7 @@ export function buildCard(
     const resolved = file.betterstack?.resolved_at != null;
     let sentence = `Trams moved again at ${fmtHm(file.t_clear)}.`;
     if (resolved) sentence += ' Better Stack closed the incident.';
-    const details: string[] = [];
-    if (file.kind === 'betterstack' && file.betterstack?.incident_id) {
-      details.push('BETTER STACK INCIDENT');
-      details.push(`#${file.betterstack.incident_id} · ${file.betterstack.status}`);
-      details.push(`CREATED ${file.betterstack.created_at}`);
-    }
-    details.push(...leadDetails(file.official));
-    details.push(metaLine(file, nQueued));
+    const details: string[] = [...leadDetails(file.official), metaLine(file, nQueued)];
     if (createMsg?.sent) details.push(`Sent ${fmtHms(createMsg.ts)}`);
     const openUrl =
       file.mode === 'live' && file.betterstack?.url ? file.betterstack.url : null;
@@ -188,14 +177,7 @@ export function buildCard(
   }
 
   // kind: betterstack, open
-  const details: string[] = [];
-  if (file.betterstack?.incident_id) {
-    details.push('BETTER STACK INCIDENT');
-    details.push(`#${file.betterstack.incident_id} · ${file.betterstack.status}`);
-    details.push(`CREATED ${file.betterstack.created_at}`);
-  }
-  details.push(...leadDetails(file.official));
-  details.push(metaLine(file, nQueued));
+  const details: string[] = [...leadDetails(file.official), metaLine(file, nQueued)];
   if (createMsg?.sent) details.push(`Sent ${fmtHms(createMsg.ts)}`);
   const openUrl =
     file.mode === 'live' && file.betterstack?.url ? file.betterstack.url : null;

@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, useEffectEvent } from 'react';
 
 import type { ClockApi } from './clock';
 import { asReplaySpeed } from './clock';
-import { dayStartMs } from './DayTrack';
+import { dayLandingMs } from './DayTrack';
 import { fetchAnomalies, fetchHistoryIndex, fetchIncident } from './fetch';
 import { honestyForMoment, isInsideGap, skipGapForward } from './gaps';
 import type { RewindMapApi } from './map-bridge';
 import { RewindPlayer, type PlayerFrame } from './player';
 import {
+  ceilTo5Min,
   formatDayLabel,
   formatHhMm,
   parseCompactT,
@@ -86,6 +87,8 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
   const lastDayRef = useRef<string | null>(null);
   /** Throttle React/URL updates; map still gets every rAF sample. */
   const lastUiPushRef = useRef(0);
+  /** Scrub seek → player ~5/s so trams + bulbs update while dragging. */
+  const lastScrubSeekRef = useRef(0);
   const lastHonestyRef = useRef<string | null | undefined>(undefined);
   const vehiclesRef = useRef<ReplayVehicle[]>([]);
   const valueMsRef = useRef(0);
@@ -220,11 +223,24 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
       }
       const first = parseIsoMs(index.first_ts);
       const last = parseIsoMs(index.last_ts);
+      let msIn = ms;
       if (Number.isFinite(first) && Number.isFinite(last) && (ms < first || ms > last)) {
-        clock.clearReplay();
-        return;
+        // Same-day mark that floored below first_ts (day bulb): clamp up, don't bounce LIVE.
+        if (ms < first && pragueDay(ms) === pragueDay(first)) {
+          const clamped = ceilTo5Min(first);
+          if (clamped < last) {
+            msIn = clamped;
+            clock.set({ t: toCompactMark(clamped) });
+          } else {
+            clock.clearReplay();
+            return;
+          }
+        } else {
+          clock.clearReplay();
+          return;
+        }
       }
-      let target = snapTo10s(ms);
+      let target = snapTo10s(msIn);
       if (isInsideGap(target, index.gaps)) {
         const skipped = skipGapForward(target, index.gaps, index.last_ts);
         if (skipped == null) {
@@ -320,28 +336,35 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
 
   const selectDay = (day: string) => {
     if (!index) return;
-    const start = dayStartMs(day);
-    const first = parseIsoMs(index.first_ts);
-    let ms = Number.isFinite(first) && start < first ? first : start;
-    if (isInsideGap(ms, index.gaps)) {
-      const skipped = skipGapForward(ms, index.gaps, index.last_ts);
-      if (skipped == null) return;
-      ms = skipped;
-    }
+    // Land on recorded range (not day 00:00 before first_ts — that bounced LIVE).
+    const ms = dayLandingMs(day, index);
+    if (ms == null) return;
     setSelectedDay(day);
     // Clear jam so L9 drops card / Snowdrift / ring (addendum E).
-    clock.set({ t: toCompactMark(snapTo5Min(ms)), jam: null });
+    clock.set({ t: toCompactMark(ms), jam: null });
     void playerRef.current?.seek(ms);
   };
 
   const seek = (ms: number) => {
     draggingRef.current = true;
+    valueMsRef.current = ms;
     setValueMs(ms);
     setSelectedDay(pragueDay(ms));
     if (index) {
       const h = honestyForMoment(ms, index.first_ts, index.gaps);
       setHonesty(h.text);
-      if (h.kind != null) setVehicles([]);
+      if (h.kind != null) {
+        vehiclesRef.current = [];
+        setVehicles([]);
+        pushVehicles([], ms);
+        return;
+      }
+    }
+    // Live scrub: load chunk + sample trams while dragging (~5/s).
+    const now = performance.now();
+    if (now - lastScrubSeekRef.current >= 200) {
+      lastScrubSeekRef.current = now;
+      void playerRef.current?.seek(ms);
     }
   };
 
@@ -351,9 +374,9 @@ export function useRewind({ clock, map, seedIndex = null }: UseRewindArgs): UseR
     const first = parseIsoMs(index.first_ts);
     const last = parseIsoMs(index.last_ts);
     let target = snapTo5Min(ms);
-    // Snap the handle onto the recorded range only (no invented frames).
-    if (Number.isFinite(first) && target < first) target = snapTo5Min(first);
-    if (Number.isFinite(last) && target > last) {
+    // Snap onto recorded range — ceil past first_ts so we never bounce LIVE.
+    if (Number.isFinite(first) && target < first) target = ceilTo5Min(first);
+    if (Number.isFinite(last) && target >= last) {
       goLive();
       return;
     }
