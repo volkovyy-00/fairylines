@@ -421,9 +421,33 @@
   color: var(--lavender);
 }
 
+/* Wide screens: dock the sheet as a right column so the city centre stays visible. */
 @media (min-width: 900px) {
-  .fl-sheet {
-    /* CORE: phone layout framed; fixed right column is S0f */
+  .fl-sheet,
+  .fl-sheet-peek,
+  .fl-sheet-half,
+  .fl-sheet-full,
+  .fl-sheet-tall-half.fl-sheet-half {
+    left: auto;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: 390px;
     max-width: 390px;
+    margin: 0;
+    height: 100% !important;
+    max-height: 100%;
+    border-radius: 0;
   }
+
+  .fl-sheet-handle {
+    /* Side dock: handle still cycles height state for content, but column stays full. */
+    cursor: pointer;
+  }
+}
+
+.fl-history-status {
+  margin: var(--s-3) 0;
+  font-size: 14px;
+  color: var(--text-muted);
 }

@@ -17,8 +17,24 @@ import type { Forecast, JamFile, LiveFile, LiveIncidents, LiveJam } from './type
 import { isTram, judgeVehicle, stalledMemberIds, type PrevFix } from './vehicleState';
 
 export const SHEET_STATUS_TOP = 42; // 16 + 26 badge
+/** Phone sheet width; desktop docks it as a right column (tokens --sheet-w). */
+export const SHEET_WIDTH_PX = 390;
+export const DESKTOP_SHEET_MQ = '(min-width: 900px)';
 
-export function sheetPadding(sheetPx: number): Padding {
+export function isDesktopSheet(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia(DESKTOP_SHEET_MQ).matches;
+}
+
+/** fitBounds padding: bottom sheet on phone; right column on wide screens. */
+export function sheetPadding(sheetPx: number, desktop = isDesktopSheet()): Padding {
+  if (desktop) {
+    return {
+      top: SHEET_STATUS_TOP + 24,
+      right: SHEET_WIDTH_PX + 24,
+      bottom: 24,
+      left: 24,
+    };
+  }
   return {
     top: SHEET_STATUS_TOP + 24,
     right: 24,
