@@ -38,6 +38,13 @@ import {
   stopsFC,
   wiresFC,
 } from './layers';
+import {
+  buildUpstreamFromStop,
+  buildUpstreamGeom,
+  queueStuckLabel,
+  shortBlockBar,
+  spacedAlong,
+} from './queueDraw';
 import { buildBasemapStyle, paint } from './style';
 import { tokens } from './tokens';
 import type { FillerBulb, FullTopology, StopBulb, TopoEdge } from './types';
@@ -45,6 +52,8 @@ import { toPublicTopology } from './types';
 import presets from './presets';
 
 import type { Feature, FeatureCollection } from './geojson';
+
+const emptyFc = (): FeatureCollection => ({ type: 'FeatureCollection', features: [] });
 
 let workerReady = false;
 let protocolReady = false;
@@ -636,38 +645,118 @@ export function createMap(
     });
   }
 
+  function clearClosureOverlay(): void {
+    if (!map) return;
+    setSourceData(map, SRC.queue, emptyFc());
+    setSourceData(map, SRC.queueHeld, emptyFc());
+  }
+
   function setSnowdrift(input: SnowdriftInput | null): void {
     runOrQueue(() => {
       if (!map) return;
       lastSnow = input;
-      if (!input || reducedMotion) {
-        setSourceData(map, SRC.snow, { type: 'FeatureCollection', features: [] });
-        setSourceData(map, SRC.queue, { type: 'FeatureCollection', features: [] });
-        setSourceData(map, SRC.snowLabels, { type: 'FeatureCollection', features: [] });
+      if (!input) {
+        setSourceData(map, SRC.snow, emptyFc());
+        clearClosureOverlay();
+        setSourceData(map, SRC.snowLabels, emptyFc());
+        return;
+      }
+
+      // WHAT-IF closure: red glowing queue of length queue_m + held bulbs + stuck label.
+      if (input.source === 'closure') {
+        setSourceData(map, SRC.snow, emptyFc());
+        const queueM = Math.max(0, input.step.queue_m ?? 0);
+        const held = Math.max(0, Math.round(input.step.held));
+        const prefer = new Set([
+          ...input.blocked_edges,
+          ...input.step.edges.map((e) => e.edge),
+        ]);
+        let queueGeom: [number, number][] = [];
+        if (queueM > 0) {
+          if (lastBlock?.kind === 'stop_area') {
+            const areaKey = lastBlock.key;
+            const platforms = new Set(
+              bulbs
+                .filter((b) => b.area_key === areaKey)
+                .flatMap((b) => b.stop_ids),
+            );
+            queueGeom = buildUpstreamFromStop(edgeById, platforms, queueM, prefer);
+          } else {
+            const seedId = input.blocked_edges[0] ?? input.step.edges[0]?.edge;
+            const seed = seedId ? edgeById.get(seedId) : undefined;
+            if (seed && seed.geom.length >= 2) {
+              const [bLat, bLon] = midpoint(seed.geom);
+              queueGeom = buildUpstreamGeom(
+                edgeById,
+                seed.id,
+                bLat,
+                bLon,
+                queueM,
+                prefer,
+              );
+            }
+          }
+        }
+        const queueFeats: Feature[] =
+          queueGeom.length >= 2
+            ? [
+                {
+                  type: 'Feature',
+                  id: 'closure-queue',
+                  properties: { id: 'closure-queue', kind: 'queue' },
+                  geometry: { type: 'LineString', coordinates: geomToLineString(queueGeom) },
+                },
+              ]
+            : [];
+        const heldPts = spacedAlong(queueGeom, held);
+        const heldFeats: Feature[] = heldPts.map((pt, i) => ({
+          type: 'Feature',
+          id: `held:${i}`,
+          properties: { id: `held:${i}`, kind: 'held' },
+          geometry: { type: 'Point', coordinates: toLngLat(pt[0], pt[1]) },
+        }));
+        setSourceData(map, SRC.queue, { type: 'FeatureCollection', features: queueFeats });
+        setSourceData(map, SRC.queueHeld, { type: 'FeatureCollection', features: heldFeats });
+
+        const labelFeats: Feature[] = [];
+        if (held > 0 && queueGeom.length >= 1) {
+          const [lat, lon] =
+            queueGeom.length >= 2 ? midpoint(queueGeom) : queueGeom[0]!;
+          labelFeats.push({
+            type: 'Feature',
+            id: 'queue-stuck-label',
+            properties: {
+              id: 'queue-stuck-label',
+              label: queueStuckLabel(held, queueM),
+              held,
+              kind: 'stuck',
+            },
+            geometry: { type: 'Point', coordinates: toLngLat(lat, lon) },
+          });
+        }
+        setSourceData(map, SRC.snowLabels, { type: 'FeatureCollection', features: labelFeats });
+        return;
+      }
+
+      // Jam forecast Snowdrift (ice blue). Off under reduced motion.
+      clearClosureOverlay();
+      if (reducedMotion) {
+        setSourceData(map, SRC.snow, emptyFc());
+        setSourceData(map, SRC.snowLabels, emptyFc());
         return;
       }
       const snowFeats: Feature[] = [];
-      const queueFeats: Feature[] = [];
       for (const se of input.step.edges) {
         const edge = edgeById.get(se.edge);
         if (!edge || edge.geom.length < 2) continue;
-        const feat: Feature = {
+        snowFeats.push({
           type: 'Feature',
           id: `${se.edge}:${se.plus_min}`,
           properties: { id: `${se.edge}:${se.plus_min}`, edge: se.edge, plus_min: se.plus_min },
           geometry: { type: 'LineString', coordinates: geomToLineString(edge.geom) },
-        };
-        if (input.source === 'closure') queueFeats.push(feat);
-        else snowFeats.push(feat);
+        });
       }
-      // Always draw snowdrift widths for forecast; closure also uses queue paint
-      if (input.source === 'forecast') {
-        setSourceData(map, SRC.snow, { type: 'FeatureCollection', features: snowFeats });
-        setSourceData(map, SRC.queue, { type: 'FeatureCollection', features: [] });
-      } else {
-        setSourceData(map, SRC.snow, { type: 'FeatureCollection', features: [] });
-        setSourceData(map, SRC.queue, { type: 'FeatureCollection', features: queueFeats });
-      }
+      setSourceData(map, SRC.snow, { type: 'FeatureCollection', features: snowFeats });
 
       const labelFeats: Feature[] = [];
       const stepEdges = new Set(input.step.edges.map((e) => e.edge));
@@ -695,17 +784,27 @@ export function createMap(
       lastBlock = target;
       const lineFeats: Feature[] = [];
       const bulbFeats: Feature[] = [];
+      const markFeats: Feature[] = [];
       if (target?.kind === 'edge') {
         const edge = edgeById.get(target.key);
-        if (edge) {
+        if (edge && edge.geom.length >= 2) {
+          const [lat, lon] = midpoint(edge.geom);
+          const bar = shortBlockBar(edge.geom, lat, lon);
           lineFeats.push({
             type: 'Feature',
             id: target.key,
             properties: { id: target.key },
-            geometry: { type: 'LineString', coordinates: geomToLineString(edge.geom) },
+            geometry: { type: 'LineString', coordinates: geomToLineString(bar) },
+          });
+          markFeats.push({
+            type: 'Feature',
+            id: `block-x:${target.key}`,
+            properties: { id: `block-x:${target.key}` },
+            geometry: { type: 'Point', coordinates: toLngLat(lat, lon) },
           });
         }
       } else if (target?.kind === 'stop_area') {
+        // Dead bulbs at the stop only — not the whole leaving cables.
         for (const b of bulbs) {
           if (b.area_key !== target.key) continue;
           bulbFeats.push({
@@ -714,24 +813,17 @@ export function createMap(
             properties: { id: b.id, area_key: b.area_key },
             geometry: { type: 'Point', coordinates: toLngLat(b.lat, b.lon) },
           });
-        }
-        // cables leaving the stop
-        const plat = new Set(
-          bulbs.filter((b) => b.area_key === target.key).flatMap((b) => b.stop_ids),
-        );
-        for (const e of edgeById.values()) {
-          if (plat.has(e.from) || plat.has(e.to)) {
-            lineFeats.push({
-              type: 'Feature',
-              id: e.id,
-              properties: { id: e.id },
-              geometry: { type: 'LineString', coordinates: geomToLineString(e.geom) },
-            });
-          }
+          markFeats.push({
+            type: 'Feature',
+            id: `block-x:${b.id}`,
+            properties: { id: `block-x:${b.id}` },
+            geometry: { type: 'Point', coordinates: toLngLat(b.lat, b.lon) },
+          });
         }
       }
       setSourceData(map, SRC.deadLines, { type: 'FeatureCollection', features: lineFeats });
       setSourceData(map, SRC.deadBulbs, { type: 'FeatureCollection', features: bulbFeats });
+      setSourceData(map, SRC.blockMark, { type: 'FeatureCollection', features: markFeats });
     });
   }
 
@@ -943,9 +1035,13 @@ export function createMap(
           setBlownFeaturedOpacity(1);
           cancelAnimationFrame(blownPulseRaf);
           if (lastSnow) {
-            setSourceData(map, SRC.snow, { type: 'FeatureCollection', features: [] });
-            setSourceData(map, SRC.queue, { type: 'FeatureCollection', features: [] });
-            setSourceData(map, SRC.snowLabels, { type: 'FeatureCollection', features: [] });
+            if (lastSnow.source === 'forecast') {
+              setSourceData(map, SRC.snow, emptyFc());
+              setSourceData(map, SRC.snowLabels, emptyFc());
+            } else {
+              // WHAT-IF queue stays visible under reduced motion (owner UX).
+              setSnowdrift(lastSnow);
+            }
           }
         } else {
           pulseOff = false;

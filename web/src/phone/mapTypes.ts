@@ -39,6 +39,8 @@ export interface SnowdriftStep {
   edges: { edge: string; held: number | null; plus_min: number }[];
   held: number;
   lines: string[];
+  /** Closure only: modelled queue length in metres (held × spacing). */
+  queue_m?: number;
 }
 export interface SnowdriftInput {
   source: 'forecast' | 'closure';

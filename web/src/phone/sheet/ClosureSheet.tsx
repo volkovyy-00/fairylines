@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { fmtQueueM } from '../format';
+import { linesChipLabel } from '../../map/queueDraw';
 import type { ClosureResponse } from '../types';
 import { ModelledChip } from './ModelledChip';
 
@@ -48,11 +49,7 @@ export function ClosureSheet(props: {
         </div>
       </div>
       <p className="fl-badge-line">
-        {frame.lines.map((l) => (
-          <span key={l} className="fl-line-chip">
-            {l}
-          </span>
-        ))}
+        <span className="fl-line-chip">{linesChipLabel(frame.lines)}</span>
         <span>
           · {fmtQueueM(frame.queue_m)} of queue
         </span>

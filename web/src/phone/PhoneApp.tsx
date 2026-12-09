@@ -584,17 +584,10 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
         edges,
         held: frame.held,
         lines: frame.lines,
+        queue_m: frame.queue_m,
       },
-      labels: [10, 20, 30]
-        .filter((p) => p <= sliderMin)
-        .map((p) => {
-          const f = closure.frames.find((x) => x.m === p);
-          return {
-            plus_min: p,
-            held: f?.held ?? 0,
-            edge: f?.edges[0]?.[0] ?? closure.blocked_edges[0]!,
-          };
-        }),
+      // Map draws one "N trams stuck · Xm" label from queue_m; no +10/+20/+30.
+      labels: [],
     });
   }, [closure, sliderMin, clockState.block]);
 

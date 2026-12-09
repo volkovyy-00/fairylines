@@ -18,8 +18,10 @@ export const SRC = {
   blownBulbs: 'fl-blown-bulbs',
   snow: 'fl-snow',
   queue: 'fl-queue',
+  queueHeld: 'fl-queue-held',
   deadLines: 'fl-dead-lines',
   deadBulbs: 'fl-dead-bulbs',
+  blockMark: 'fl-block-mark',
   trams: 'fl-trams',
   stalled: 'fl-stalled',
   flags: 'fl-flags',
@@ -70,8 +72,10 @@ export function addFairySourcesAndLayers(map: MlMap): void {
   add(SRC.jamBulbs);
   add(SRC.blownBulbs);
   add(SRC.queue);
+  add(SRC.queueHeld);
   add(SRC.deadLines);
   add(SRC.deadBulbs);
+  add(SRC.blockMark);
   add(SRC.trams);
   add(SRC.stalled);
   add(SRC.flags);
@@ -180,10 +184,102 @@ export function addFairySourcesAndLayers(map: MlMap): void {
       },
     },
   );
-  L('fl-queue', SRC.queue, 'line', paint('queue'));
+  // WHAT-IF modelled queue: bright red glow (owner UX), length = queue_m.
+  L('fl-queue-glow', SRC.queue, 'line', {
+    'line-color': '#FF2740',
+    'line-width': [
+      'interpolate',
+      ['exponential', 1.6],
+      ['zoom'],
+      10,
+      11.2,
+      13,
+      16,
+      16,
+      33.6,
+    ],
+    'line-blur': [
+      'interpolate',
+      ['exponential', 1.6],
+      ['zoom'],
+      10,
+      11.2,
+      13,
+      16,
+      16,
+      33.6,
+    ],
+    'line-opacity': 0.72,
+    'line-cap': 'round',
+    'line-join': 'round',
+  });
+  L('fl-queue', SRC.queue, 'line', {
+    'line-color': '#FF6B7D',
+    'line-width': [
+      'interpolate',
+      ['exponential', 1.6],
+      ['zoom'],
+      10,
+      4.2,
+      13,
+      6,
+      16,
+      12.6,
+    ],
+    'line-opacity': 0.95,
+    'line-cap': 'round',
+    'line-join': 'round',
+  });
+  L('fl-queue-held', SRC.queueHeld, 'circle', {
+    'circle-radius': [
+      'interpolate',
+      ['exponential', 1.6],
+      ['zoom'],
+      10,
+      2.2,
+      13,
+      3.2,
+      16,
+      6.4,
+    ],
+    'circle-color': '#7A1524',
+    'circle-stroke-color': '#FF2740',
+    'circle-stroke-width': [
+      'interpolate',
+      ['exponential', 1.6],
+      ['zoom'],
+      10,
+      0.8,
+      13,
+      1.2,
+      16,
+      2,
+    ],
+    'circle-opacity': 0.85,
+  });
   L('fl-dead-under', SRC.deadLines, 'line', paint('cableSeveredUnder'));
   L('fl-dead-dash', SRC.deadLines, 'line', paint('cableSevered'));
   L('fl-dead-bulb', SRC.deadBulbs, 'circle', paint('deadBulb'));
+  L(
+    'fl-block-x',
+    SRC.blockMark,
+    'symbol',
+    {
+      'text-color': '#FF2740',
+      'text-halo-color': '#030408',
+      'text-halo-width': 1.4,
+      'text-opacity': 1,
+    },
+    {
+      layout: {
+        'text-field': '✕',
+        'text-size': 18,
+        'text-font': ['Noto Sans Regular'],
+        'text-allow-overlap': true,
+        'text-ignore-placement': true,
+      },
+    },
+  );
   L('fl-tram-halo', SRC.trams, 'circle', paint('tramHalo'), {
     filter: ['all', ['==', ['get', 'state'], 'MOVING'], ['==', ['get', 'k'], 0]],
   });
@@ -221,15 +317,31 @@ export function addFairySourcesAndLayers(map: MlMap): void {
     SRC.snowLabels,
     'symbol',
     {
-      'text-color': '#8FD3FF',
+      'text-color': [
+        'case',
+        ['==', ['get', 'kind'], 'stuck'],
+        '#FFD0D6',
+        '#8FD3FF',
+      ],
       'text-halo-color': '#030408',
       'text-halo-width': 1.5,
     },
     {
       layout: {
         'text-field': ['get', 'label'],
-        'text-size': 14,
+        'text-size': [
+          'case',
+          ['==', ['get', 'kind'], 'stuck'],
+          15,
+          14,
+        ],
         'text-font': ['Noto Sans Regular'],
+        'text-offset': [
+          'case',
+          ['==', ['get', 'kind'], 'stuck'],
+          ['literal', [0, -1.2]],
+          ['literal', [0, 0]],
+        ],
         'text-allow-overlap': true,
       },
     },
