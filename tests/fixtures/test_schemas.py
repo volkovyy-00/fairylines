@@ -77,9 +77,10 @@ def test_topology(registry: Registry) -> None:
 
 def test_presets(registry: Registry) -> None:
     body = _load(FIX / "api" / "presets.json")
-    assert isinstance(body, list) and body
+    assert isinstance(body, dict)
+    assert body.get("service_date") and isinstance(body.get("presets"), list) and body["presets"]
     v = _validator("derived.json", registry, "Preset")
-    for item in body:
+    for item in body["presets"]:
         v.validate(item)
 
 

@@ -294,27 +294,31 @@ def topology() -> dict:
     }
 
 
-def presets() -> list[dict]:
-    return [
-        {
-            "id": "trunk-karlovo-moran",
-            "label": "Karlovo nám. to Moráň",
-            "target_kind": "edge",
-            "target": "U1040Z1P>U1045Z1P",
-            "minutes": 30,
-            "trams_per_h": 34,
-            "lines_n": 5,
-        },
-        {
-            "id": "single-cechuv-malostranska",
-            "label": "Čechův most to Malostranská",
-            "target_kind": "edge",
-            "target": "U1000Z1P>U1001Z1P",
-            "minutes": 30,
-            "trams_per_h": 7,
-            "lines_n": 1,
-        },
-    ]
+def presets() -> dict:
+    # openapi PresetList: {service_date, presets: Preset[]}
+    return {
+        "service_date": DAY,
+        "presets": [
+            {
+                "id": "trunk-karlovo-moran",
+                "label": "Karlovo nám. to Moráň",
+                "target_kind": "edge",
+                "target": "U1040Z1P>U1045Z1P",
+                "minutes": 30,
+                "trams_per_h": 34,
+                "lines_n": 5,
+            },
+            {
+                "id": "single-cechuv-malostranska",
+                "label": "Čechův most to Malostranská",
+                "target_kind": "edge",
+                "target": "U1000Z1P>U1001Z1P",
+                "minutes": 30,
+                "trams_per_h": 7,
+                "lines_n": 1,
+            },
+        ],
+    }
 
 
 def closure() -> dict:

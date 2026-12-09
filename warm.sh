@@ -96,7 +96,10 @@ from zoneinfo import ZoneInfo
 now = datetime.now(ZoneInfo("Europe/Prague"))
 mark = now.strftime("%Y%m%dT%H%M")
 mark = mark[:-1] + "0"  # coarse; warm only needs a mark
-for p in data.get("presets") or []:
+presets = data.get("presets") or []
+if isinstance(presets, dict):
+    presets = presets.get("presets") or []
+for p in presets:
     t = p.get("target") or ""
     m = p.get("minutes") or 30
     enc = t.replace(">", "%3E").replace("@", "%40")
