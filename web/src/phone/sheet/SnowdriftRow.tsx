@@ -1,4 +1,5 @@
 import { fmtQueueM } from '../format';
+import { observedStuckCount } from '../observedAt';
 import type { Forecast, ObservedMinute } from '../types';
 import { ModelledChip } from './ModelledChip';
 
@@ -12,6 +13,7 @@ export function SnowdriftRow(props: {
   if (!forecast && !observed) return null;
 
   const frames = forecast?.frames.filter((f) => f.plus_min === 10 || f.plus_min === 20 || f.plus_min === 30) ?? [];
+  const stuck = observedStuckCount(observed);
 
   return (
     <section className="fl-snowdrift" aria-label="Snowdrift">
@@ -34,7 +36,7 @@ export function SnowdriftRow(props: {
       ) : null}
       {observed ? (
         <p className="fl-observed">
-          OBSERVED · {observed.vehicles.length} trams stuck
+          OBSERVED · {stuck} trams stuck
         </p>
       ) : null}
     </section>

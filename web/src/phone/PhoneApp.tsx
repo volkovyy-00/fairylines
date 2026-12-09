@@ -14,6 +14,7 @@ import { DEMO_STOP } from '../config';
 import { appMode, type ClockState } from '../data/clock';
 import {
   pageClock,
+  parseCompactT,
   RewinderFull,
   RewinderHalf,
   useRewind,
@@ -37,7 +38,7 @@ import {
   replayBiggestJamLabel,
   type ReplayBulbMark,
 } from './blownMarks';
-import { fmtHm, isOpenJam, toCompactMark } from './format';
+import { fmtHm, isOpenJam, parseTs, toCompactMark } from './format';
 import { buildCard } from './incident/cardCopy';
 import { IncidentCard } from './incident/IncidentCard';
 import {
@@ -49,6 +50,10 @@ import {
   sheetPadding,
 } from './mapBridge';
 import type { CreateMap, MapApi, Topology } from './mapTypes';
+import {
+  observedStuckCount,
+  pickObservedMinute,
+} from './observedAt';
 import {
   historyLoadStatus,
   pickRecentJams,
@@ -73,6 +78,7 @@ import type {
   LiveFile,
   LiveIncidents,
   LiveJam,
+  ObservedMinute,
   Preset,
   SheetHeight,
   Stats,
@@ -686,10 +692,34 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
     incidents?.jams.find((j) => j.jam_id === selectedId) ?? hero;
   const otherOpen = openJams.filter((j) => j.jam_id !== (selectedLive?.jam_id ?? ''));
 
+  /** Handle time for observed[] bind — rewind ms, else URL t, else jam detect. */
+  const replayHandleMs = useMemo(() => {
+    if (!replay) return 0;
+    if (rewind.valueMs > 0) return rewind.valueMs;
+    if (clockState.t) {
+      const fromCompact = parseCompactT(clockState.t);
+      if (fromCompact != null) return fromCompact;
+      const iso = parseTs(clockState.t).getTime();
+      if (Number.isFinite(iso)) return iso;
+    }
+    if (jamFile?.t_detect) return parseTs(jamFile.t_detect).getTime();
+    return 0;
+  }, [replay, rewind.valueMs, clockState.t, jamFile?.t_detect]);
+
+  /** Observed minute for the replay handle (not the clearing `.at(-1)` tail). */
+  const replayObserved: ObservedMinute | null = useMemo(() => {
+    if (!replay || !jamFile) return null;
+    return pickObservedMinute(jamFile.observed, replayHandleMs);
+  }, [replay, jamFile, replayHandleMs]);
+
   /** REPLAY hero from jam file — OBSERVED stuck count, never live empty copy. */
   const replayHeroJam = useMemo((): LiveJam | null => {
     if (!replay || !jamFile) return null;
-    const obs = jamFile.observed.at(-1);
+    const obs = replayObserved;
+    const stuck =
+      observedStuckCount(obs) ||
+      jamFile.area?.trams_n ||
+      0;
     return {
       jam_id: jamFile.jam_id,
       state: jamFile.t_clear ? 'CLEARED' : 'INCIDENT',
@@ -702,7 +732,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       t_start: jamFile.t_start,
       t_detect: jamFile.t_detect,
       t_clear: jamFile.t_clear,
-      n_queued: obs?.n_queued ?? jamFile.area?.trams_n ?? 0,
+      n_queued: stuck,
       lines: obs?.lines?.length
         ? obs.lines
         : (jamFile.area?.lines ?? []),
@@ -714,7 +744,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
       mode: jamFile.mode,
       incident_id: jamFile.betterstack?.incident_id ?? null,
     };
-  }, [replay, jamFile]);
+  }, [replay, jamFile, replayObserved]);
 
   const tramsNow = useMemo(() => {
     if (replay) return rewind.vehicles.length;
@@ -1029,7 +1059,11 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
               {!blocking && jamFile ? (
                 <SnowdriftRow
                   forecast={jamFile.forecasts.at(-1) ?? null}
-                  observed={jamFile.observed.at(-1) ?? null}
+                  observed={
+                    replay
+                      ? replayObserved
+                      : (jamFile.observed.at(-1) ?? null)
+                  }
                   asofLabel={
                     jamFile.mode === 'replay' &&
                     stats?.featured_jam_id === jamFile.jam_id &&
