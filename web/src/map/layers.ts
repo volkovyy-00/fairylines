@@ -1,0 +1,201 @@
+import type { Map as MlMap } from 'maplibre-gl';
+import { paint, presets } from './style';
+import { toLngLat } from './coords';
+import { geomToLineString } from './geo';
+import { marketsGeoJSON } from './markets';
+import type { FillerBulb, StopBulb, TopoEdge } from './types';
+import { uniqueWires } from './bulbs';
+
+import type { FeatureCollection } from './geojson';
+const emptyFc = (): FeatureCollection => ({ type: 'FeatureCollection', features: [] });
+
+export const SRC = {
+  wires: 'fl-wires',
+  fillers: 'fl-fillers',
+  stops: 'fl-stops',
+  jamLines: 'fl-jam-lines',
+  jamBulbs: 'fl-jam-bulbs',
+  snow: 'fl-snow',
+  queue: 'fl-queue',
+  deadLines: 'fl-dead-lines',
+  deadBulbs: 'fl-dead-bulbs',
+  trams: 'fl-trams',
+  stalled: 'fl-stalled',
+  flags: 'fl-flags',
+  select: 'fl-select',
+  markets: 'fl-markets',
+  snowLabels: 'fl-snow-labels',
+} as const;
+
+/** Layer order (DESIGN.md): wire → jam → fillers → stops → snow → jam bulbs → queue → dead → trams → select → markets. */
+export function addFairySourcesAndLayers(map: MlMap): void {
+  const add = (id: string, data: FeatureCollection = emptyFc()) => {
+    map.addSource(id, { type: 'geojson', data, promoteId: 'id' });
+  };
+  add(SRC.wires);
+  add(SRC.jamLines);
+  add(SRC.fillers);
+  add(SRC.stops);
+  add(SRC.snow);
+  add(SRC.jamBulbs);
+  add(SRC.queue);
+  add(SRC.deadLines);
+  add(SRC.deadBulbs);
+  add(SRC.trams);
+  add(SRC.stalled);
+  add(SRC.flags);
+  add(SRC.select);
+  add(SRC.markets, marketsGeoJSON());
+  add(SRC.snowLabels);
+
+  const L = (
+    id: string,
+    source: string,
+    type: 'line' | 'circle' | 'symbol',
+    paintProps: Record<string, unknown>,
+    extra: Record<string, unknown> = {},
+  ) => {
+    map.addLayer({
+      id,
+      type,
+      source,
+      paint: paintProps as never,
+      ...extra,
+    } as never);
+  };
+
+  L('fl-string-wire', SRC.wires, 'line', paint('stringWire'));
+  L('fl-jam-glow', SRC.jamLines, 'line', paint('jamGlow'), {
+    filter: ['==', ['get', 'kind'], 'jam'],
+  });
+  L('fl-jam-wire', SRC.jamLines, 'line', paint('jamWire'), {
+    filter: ['==', ['get', 'kind'], 'jam'],
+  });
+  L('fl-filler', SRC.fillers, 'circle', paint('fillerBulb'), {
+    filter: ['==', ['get', 'role'], 'filler'],
+  });
+  // Hidden stops (below minZoom) drawn as fillers via role=filler-stop
+  L('fl-filler-stop', SRC.stops, 'circle', paint('fillerBulb'), {
+    filter: ['==', ['get', 'role'], 'filler-stop'],
+  });
+  L('fl-stop-halo', SRC.stops, 'circle', paint('stopHalo'), {
+    filter: ['==', ['get', 'role'], 'stop'],
+  });
+  L('fl-stop-bulb', SRC.stops, 'circle', paint('stopBulb'), {
+    filter: ['==', ['get', 'role'], 'stop'],
+  });
+  L('fl-snowdrift', SRC.snow, 'line', paint('snowdrift'));
+  L('fl-jam-halo', SRC.jamBulbs, 'circle', paint('jamHalo'), {
+    filter: ['all', ['==', ['get', 'kind'], 'jam'], ['!=', ['get', 'out'], 1]],
+  });
+  L('fl-jam-bulb', SRC.jamBulbs, 'circle', paint('jamBulb'), {
+    filter: ['==', ['get', 'kind'], 'jam'],
+  });
+  L('fl-queue', SRC.queue, 'line', paint('queue'));
+  L('fl-dead-under', SRC.deadLines, 'line', paint('cableSeveredUnder'));
+  L('fl-dead-dash', SRC.deadLines, 'line', paint('cableSevered'));
+  L('fl-dead-bulb', SRC.deadBulbs, 'circle', paint('deadBulb'));
+  L('fl-tram-halo', SRC.trams, 'circle', paint('tramHalo'), {
+    filter: ['all', ['==', ['get', 'state'], 'MOVING'], ['==', ['get', 'k'], 0]],
+  });
+  L('fl-tram', SRC.trams, 'circle', paint('tram'), {
+    filter: ['==', ['get', 'state'], 'MOVING'],
+  });
+  L('fl-tram-standing', SRC.trams, 'circle', paint('vehicleStanding'), {
+    filter: ['==', ['get', 'state'], 'STANDING'],
+  });
+  L('fl-tram-nosignal', SRC.trams, 'circle', paint('vehicleNoSignal'), {
+    filter: ['==', ['get', 'state'], 'NO_SIGNAL'],
+  });
+  L('fl-stalled-halo', SRC.stalled, 'circle', paint('vehicleStalledHalo'));
+  L('fl-stalled', SRC.stalled, 'circle', paint('vehicleStalled'));
+  L('fl-tram-flag', SRC.flags, 'circle', paint('tramFlag'));
+  L('fl-select', SRC.select, 'circle', paint('selectRing'));
+  L('fl-market', SRC.markets, 'circle', paint('lantern'));
+  L('fl-market-label', SRC.markets, 'symbol', {}, {
+    minzoom: 13.5,
+    layout: {
+      'text-field': ['get', 'name'],
+      'text-size': 11,
+      'text-font': ['Noto Sans Regular'],
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+    },
+    paint: {
+      'text-color': '#9AA6BF',
+      'text-halo-color': '#030408',
+      'text-halo-width': 1,
+    },
+  });
+  L(
+    'fl-snow-label',
+    SRC.snowLabels,
+    'symbol',
+    {
+      'text-color': '#8FD3FF',
+      'text-halo-color': '#030408',
+      'text-halo-width': 1.5,
+    },
+    {
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-size': 14,
+        'text-font': ['Noto Sans Regular'],
+        'text-allow-overlap': true,
+      },
+    },
+  );
+
+  void presets;
+}
+
+export function setSourceData(map: MlMap, id: string, data: FeatureCollection): void {
+  const src = map.getSource(id) as { setData?: (d: FeatureCollection) => void } | undefined;
+  src?.setData?.(data);
+}
+
+export function wiresFC(edges: TopoEdge[]): FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: uniqueWires(edges).map((w) => ({
+      type: 'Feature',
+      id: w.id,
+      properties: { id: w.id },
+      geometry: { type: 'LineString', coordinates: geomToLineString(w.geom) },
+    })),
+  };
+}
+
+export function stopsFC(bulbs: StopBulb[], zoom: number): FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: bulbs.map((b) => {
+      const show = zoom >= b.minZoom;
+      return {
+        type: 'Feature' as const,
+        id: b.id,
+        properties: {
+          id: b.id,
+          area_key: b.area_key,
+          name: b.name,
+          rank: b.rank,
+          stop_id: b.stop_ids[0],
+          role: show ? 'stop' : 'filler-stop',
+        },
+        geometry: { type: 'Point' as const, coordinates: toLngLat(b.lat, b.lon) },
+      };
+    }),
+  };
+}
+
+export function fillersFC(fillers: FillerBulb[]): FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: fillers.map((f) => ({
+      type: 'Feature' as const,
+      id: f.id,
+      properties: { id: f.id, edge: f.edge, role: 'filler' },
+      geometry: { type: 'Point' as const, coordinates: toLngLat(f.lat, f.lon) },
+    })),
+  };
+}

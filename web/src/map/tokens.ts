@@ -1,0 +1,35 @@
+/** Values from contracts/design/tokens.ts (copied so Vite stays inside web/). */
+export const tokens = {
+  color: {
+    ink: '#07090F',
+    midnight: '#0D1526',
+    surface: '#131C30',
+    text: '#FFF4DC',
+    muted: '#9AA6BF',
+    mapLabel: '#7A8499',
+    night: '#030408',
+    dead: '#2A2F3A',
+    ice: '#8FD3FF',
+  },
+  light: {
+    stringGapM: 55,
+    stopSplitM: 110,
+    jamPulseMs: 1200,
+    snowO: 0.5,
+  },
+  basemap: {
+    earth: '#030408',
+    landuse: '#030408',
+    water: '#0A1120',
+    roadMinor: '#030408',
+    roadMajor: '#0A0D16',
+    roadCasing: '#030408',
+    rail: '#0A0D16',
+    boundary: '#030408',
+    text: '#4E586E',
+    textHalo: '#030408',
+  },
+  phone: { pollMs: 10000, pixelRatioCap: 2 },
+  duration: { snowdrift: 1200, slow: 600 },
+  snowdrift: { stepsMin: [10, 20, 30] as const, labels: ['+10', '+20', '+30'] as const },
+} as const;
