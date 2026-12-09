@@ -23,6 +23,8 @@ export function Hero(props: {
   const countLabel = tramLabel ?? 'trams live';
 
   if (observed && jam) {
+    const end = jam.t_clear ?? liveTs ?? jam.t_detect;
+    const blocked = blockedMin(jam.t_start, end);
     return (
       <div className="fl-hero">
         <div className="fl-hero-row">
@@ -34,7 +36,9 @@ export function Hero(props: {
                   {l}
                 </span>
               ))}
-              <span> · {jam.severity}</span>
+              <span>
+                · {blocked} min blocked · {jam.severity}
+              </span>
             </p>
             <p className="fl-muted">
               OBSERVED · {jam.n_queued} trams stuck

@@ -7,6 +7,7 @@ import {
   fmtDMon,
   fmtHm,
   humanStopLabel,
+  isHiddenJam,
   parseTs,
 } from './format';
 import type { Topology } from './mapTypes';
@@ -71,9 +72,14 @@ export function pickRecentJams(
   const sorted = [...jams].sort(
     (a, b) => parseTs(b.t_detect).getTime() - parseTs(a.t_detect).getTime(),
   );
-  return sorted.slice(0, Math.max(0, limit)).map((j) => {
+  const out: RecentJamRow[] = [];
+  for (const j of sorted) {
+    if (out.length >= Math.max(0, limit)) break;
+    // Filter on raw mark names (not humanized "…") so stop-code fixtures stay.
+    if (isHiddenJam(j)) continue;
     const names = resolveJamStopNames(j, topo);
-    return {
+    if (isHiddenJam(names)) continue;
+    out.push({
       jam_id: j.jam_id,
       from_name: names.from_name,
       to_name: names.to_name,
@@ -82,8 +88,9 @@ export function pickRecentJams(
       whenLabel: formatJamWhen(j.t_detect),
       title: `${names.from_name} → ${names.to_name}`,
       stuckLabel: formatStuckLabel(j.n_queued),
-    };
-  });
+    });
+  }
+  return out;
 }
 
 /** CTA under Recent jams — real count from /api/stats.jams. */

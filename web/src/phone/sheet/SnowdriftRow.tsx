@@ -1,19 +1,20 @@
 import { fmtQueueM } from '../format';
-import { observedStuckCount } from '../observedAt';
-import type { Forecast, ObservedMinute } from '../types';
+import type { Forecast } from '../types';
 import { ModelledChip } from './ModelledChip';
 
 export function SnowdriftRow(props: {
   forecast: Forecast | null;
-  observed: ObservedMinute | null;
   /** Featured replay shows honesty asof line */
   asofLabel?: string | null;
 }) {
-  const { forecast, observed, asofLabel } = props;
-  if (!forecast && !observed) return null;
+  const { forecast, asofLabel } = props;
+  if (!forecast) return null;
 
-  const frames = forecast?.frames.filter((f) => f.plus_min === 10 || f.plus_min === 20 || f.plus_min === 30) ?? [];
-  const stuck = observedStuckCount(observed);
+  const frames =
+    forecast.frames.filter(
+      (f) => f.plus_min === 10 || f.plus_min === 20 || f.plus_min === 30,
+    ) ?? [];
+  if (frames.length === 0 && !asofLabel) return null;
 
   return (
     <section className="fl-snowdrift" aria-label="Snowdrift">
@@ -33,11 +34,6 @@ export function SnowdriftRow(props: {
             </div>
           ))}
         </div>
-      ) : null}
-      {observed ? (
-        <p className="fl-observed">
-          OBSERVED · {stuck} trams stuck
-        </p>
       ) : null}
     </section>
   );

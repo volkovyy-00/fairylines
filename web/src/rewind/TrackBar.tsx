@@ -117,8 +117,8 @@ export function TrackBar({
                 key={j.jam_id}
                 type="button"
                 className="fl-track__jam"
-                title={j.area_name}
-                aria-label={`Jam at ${j.area_name}`}
+                title={`${j.from_name} → ${j.to_name}`}
+                aria-label={`Jam at ${j.from_name} → ${j.to_name}`}
                 style={{ left: `${left}%`, width: `${width}%` }}
                 onClick={(e) => {
                   e.stopPropagation();

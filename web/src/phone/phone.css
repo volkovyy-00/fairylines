@@ -305,9 +305,9 @@
 }
 .fl-hero-row {
   display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--s-4);
-  align-items: flex-start;
 }
 .fl-hero-row > div:first-child {
   min-width: 0;
@@ -342,7 +342,14 @@
   color: var(--gold);
 }
 .fl-hero-num-wrap {
+  flex: 0 0 auto;
+  min-width: 7.5rem;
+  max-width: 42%;
   text-align: right;
+}
+.fl-hero-num-wrap .fl-muted {
+  white-space: nowrap;
+  overflow: visible;
 }
 .fl-muted {
   color: var(--text-muted);
