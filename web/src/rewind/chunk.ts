@@ -2,6 +2,11 @@
  * Rebuild a vehicle frame from a 5-min chunk (contracts/chunks.md).
  * Carry last position forward inside a recorded stretch; never across a gap
  * (caller must pass empty when honesty says gap / before_first).
+ *
+ * Lake-built chunks currently emit a mass `[idx,null]` clear on any missing
+ * exact 10 s timestamp (builder treats it as a gap). Real gaps are already
+ * handled via `gaps[]` + honesty; those mass clears would wipe the network
+ * after step 0. Skip all-null steps and accept absolute re-seeds mid-chunk.
  */
 
 import type { Chunk, ChunkDelta, ReplayVehicle } from './types';
@@ -13,8 +18,38 @@ export type DecodedStep = {
   vehicles: ReplayVehicle[];
 };
 
+/** ~0.5° — larger than any 10 s tram move; smaller than a lat/lon e5 absolute. */
+const ABSOLUTE_E5 = 50_000;
+
 function lineFromRouteId(routeId: string): string {
   return routeId.startsWith('L') ? routeId.slice(1) : routeId;
+}
+
+function isAllNullClears(deltas: ChunkDelta[]): boolean {
+  if (deltas.length === 0) return false;
+  return deltas.every((row) => row.length === 2 && row[1] === null);
+}
+
+function applyDelta(
+  pos: Map<number, { latE5: number; lonE5: number }>,
+  row: ChunkDelta,
+): void {
+  const idx = row[0];
+  if (row.length === 2 && row[1] === null) {
+    pos.delete(idx);
+    return;
+  }
+  if (row.length < 3) return;
+  const a = row[1] as number;
+  const b = row[2] as number;
+  const cur = pos.get(idx);
+  // Absolute seed: first appear, or builder re-seed after a clear (|coord| ≫ delta).
+  if (!cur || Math.abs(a) > ABSOLUTE_E5 || Math.abs(b) > ABSOLUTE_E5) {
+    pos.set(idx, { latE5: a, lonE5: b });
+    return;
+  }
+  cur.latE5 += a;
+  cur.lonE5 += b;
 }
 
 /** Step index k for time `ms` inside this chunk (0 = f0). */
@@ -48,24 +83,14 @@ export function decodeChunkAt(chunk: Chunk, ms: number): DecodedStep {
 
   for (let s = 0; s < k; s++) {
     const deltas: ChunkDelta[] = chunk.d[s] ?? [];
+    // All-null step = lake builder's "missing exact timestamp" wipe (or a pure
+    // retention sweep). Real recorder holes are gated by gaps[] before decode.
+    // Carry last positions forward instead of erasing the network.
+    if (isAllNullClears(deltas)) {
+      continue;
+    }
     for (const row of deltas) {
-      const idx = row[0];
-      if (row.length === 2 && row[1] === null) {
-        pos.delete(idx);
-        continue;
-      }
-      if (row.length >= 3) {
-        const dlat = row[1] as number;
-        const dlon = row[2] as number;
-        const cur = pos.get(idx);
-        if (cur) {
-          cur.latE5 += dlat;
-          cur.lonE5 += dlon;
-        } else {
-          // Appear mid-chunk: treat as absolute if no prior (defensive).
-          pos.set(idx, { latE5: dlat, lonE5: dlon });
-        }
-      }
+      applyDelta(pos, row);
     }
   }
 

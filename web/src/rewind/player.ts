@@ -145,11 +145,12 @@ export class RewindPlayer {
       });
     } catch {
       if (this.destroyed) return;
+      // Missing chunk inside the recording window — do not invent vehicles.
       this.opts.onFrame({
         ms: this.ms,
         vehicles: [],
-        honesty: honesty.text,
-        honestyKind: honesty.kind,
+        honesty: honesty.text ?? 'No recording for this time',
+        honestyKind: honesty.kind ?? 'gap',
       });
     }
   }

@@ -356,8 +356,12 @@ export function createMap(
   function setVehicles(frame: VehicleFrame, o: { slideMs: number }): void {
     runOrQueue(() => {
       if (!map) return;
+      // Honour the frame's mode so REPLAY dots never sit behind a stale LIVE flag filter.
+      dataMode = frame.mode;
       const now = performance.now();
-      const dur = slideOff || reducedMotion || o.slideMs <= 0 ? 0 : o.slideMs;
+      // Replay steps are discrete 10 s frames — short/zero slide keeps the whole network visible.
+      const replayJump = frame.mode === 'REPLAY' && (slideOff || reducedMotion || o.slideMs <= 0);
+      const dur = replayJump || slideOff || reducedMotion || o.slideMs <= 0 ? 0 : o.slideMs;
       const next = new Map<string, SlideState>();
       const stalledIds = new Set(
         lastJams.filter((j) => j.state !== 'cleared').flatMap((j) => j.member_ids),
@@ -366,7 +370,8 @@ export function createMap(
       for (const v of frame.vehicles) {
         let state = v.state;
         if (stalledIds.has(v.vehicle_id)) state = 'STALLED';
-        if (dataMode === 'REPLAY' && state === 'STANDING') state = 'MOVING';
+        // Replay has no bearing and no standing heuristic — always draw as MOVING dots.
+        if (frame.mode === 'REPLAY' && state !== 'STALLED') state = 'MOVING';
 
         const prev = slides.get(v.vehicle_id);
         const fromLat = prev ? interp(prev).lat : v.lat;
@@ -378,7 +383,7 @@ export function createMap(
           fromLon,
           toLat: v.lat,
           toLon: v.lon,
-          bearing: v.bearing,
+          bearing: frame.mode === 'REPLAY' ? null : v.bearing,
           state,
           t0: now,
           dur,
