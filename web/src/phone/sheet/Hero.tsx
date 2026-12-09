@@ -7,8 +7,11 @@ export function Hero(props: {
   liveTs: string | null;
   tramsNow: number | null;
   openCount: number;
+  /** When set, counter is replay (never "trams live"). */
+  tramLabel?: string | null;
 }) {
-  const { jam, liveTs, tramsNow, openCount } = props;
+  const { jam, liveTs, tramsNow, openCount, tramLabel } = props;
+  const countLabel = tramLabel ?? 'trams live';
 
   if (!jam || jam.state === 'CLEARED') {
     return (
@@ -19,7 +22,7 @@ export function Hero(props: {
         {tramsNow != null ? (
           <div className="fl-hero-num-wrap">
             <div className="fl-hero-num">{tramsNow}</div>
-            <div className="fl-muted">trams live</div>
+            <div className="fl-muted">{countLabel}</div>
           </div>
         ) : null}
       </div>

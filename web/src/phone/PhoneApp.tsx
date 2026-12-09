@@ -28,7 +28,7 @@ import {
   fetchPresets,
   fetchStats,
 } from './api';
-import { fmtDMon, isOpenJam, toCompactMark } from './format';
+import { fmtDMon, fmtHm, isOpenJam, toCompactMark } from './format';
 import { buildCard } from './incident/cardCopy';
 import { IncidentCard } from './incident/IncidentCard';
 import {
@@ -454,9 +454,20 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
   const otherOpen = openJams.filter((j) => j.jam_id !== (selectedLive?.jam_id ?? ''));
 
   const tramsNow = useMemo(() => {
+    if (replay) return rewind.vehicles.length;
     if (!live) return null;
     return live.v.filter((v) => isTram(v.vehicle_id)).length;
-  }, [live]);
+  }, [live, replay, rewind.vehicles]);
+
+  const tramLabel = useMemo(() => {
+    if (!replay || !(rewind.valueMs > 0)) return null;
+    return `trams at ${fmtHm(new Date(rewind.valueMs).toISOString())}`;
+  }, [replay, rewind.valueMs]);
+
+  const replayTsIso = useMemo(() => {
+    if (!replay || !(rewind.valueMs > 0)) return null;
+    return new Date(rewind.valueMs).toISOString();
+  }, [replay, rewind.valueMs]);
 
   const pinnedPreset =
     presets.find((p) => p.id === PINNED_PRESET_ID) ?? presets[0] ?? null;
@@ -518,7 +529,7 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
         <StatusBadge
           mode={replay ? 'REPLAY' : 'LIVE'}
           ageS={ageS}
-          replayTs={live?.ts}
+          replayTs={replayTsIso}
           speed={speedOf(clockState)}
           modelled={showModelled}
         />
@@ -565,11 +576,16 @@ export function PhoneApp({ createMap }: PhoneAppProps) {
 
               <Hero
                 jam={
-                  selectedLive && isOpenJam(selectedLive.state) ? selectedLive : hero
+                  replay
+                    ? null
+                    : selectedLive && isOpenJam(selectedLive.state)
+                      ? selectedLive
+                      : hero
                 }
                 liveTs={incidents?.ts ?? null}
-                tramsNow={openJams.length === 0 ? tramsNow : null}
-                openCount={openJams.length}
+                tramsNow={replay || openJams.length === 0 ? tramsNow : null}
+                openCount={replay ? 0 : openJams.length}
+                tramLabel={tramLabel}
               />
 
               {!replay &&

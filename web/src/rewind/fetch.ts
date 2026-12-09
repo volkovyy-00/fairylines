@@ -15,7 +15,18 @@ async function getJson<T>(path: string): Promise<T> {
   if (!res.ok) {
     throw new RewindFetchError(res.status, `${path} → ${res.status}`);
   }
-  return (await res.json()) as T;
+  // Chunks are .json.gz: browser usually decompresses via Content-Encoding.
+  // Fall back to manual gzip when the body is still compressed (dev / odd proxies).
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const looksGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (looksGzip && typeof DecompressionStream !== 'undefined') {
+    const ds = new DecompressionStream('gzip');
+    const stream = new Blob([buf]).stream().pipeThrough(ds);
+    const out = await new Response(stream).text();
+    return JSON.parse(out) as T;
+  }
+  return JSON.parse(new TextDecoder().decode(buf)) as T;
 }
 
 /** GET /api/history/index — whole recording bins, gaps, doors. */

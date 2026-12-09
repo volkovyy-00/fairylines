@@ -73,6 +73,29 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
   mapRef.current = map;
   speedRef.current = speed;
 
+  const pushVehicles = useEffectEvent((list: ReplayVehicle[], ms: number) => {
+    const m = mapRef.current;
+    if (!m) return;
+    m.setDataMode('REPLAY');
+    const ts = new Date(ms).toISOString();
+    m.setVehicles(
+      {
+        mode: 'REPLAY',
+        ts,
+        vehicles: list.map((v) => ({
+          vehicle_id: v.vehicle_id,
+          line: v.line,
+          lat: v.lat,
+          lon: v.lon,
+          bearing: null,
+          state: 'MOVING',
+        })),
+        flags: [],
+      },
+      { slideMs: 10_000 / speedRef.current },
+    );
+  });
+
   const applyFrame = useEffectEvent((frame: PlayerFrame) => {
     setValueMs(frame.ms);
     setHonesty(frame.honesty);
@@ -80,27 +103,7 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
     if (!draggingRef.current) {
       clock.set({ t: toCompactMark(frame.ms, true) });
     }
-    const m = mapRef.current;
-    if (m) {
-      m.setDataMode('REPLAY');
-      const ts = new Date(frame.ms).toISOString();
-      m.setVehicles(
-        {
-          mode: 'REPLAY',
-          ts,
-          vehicles: frame.vehicles.map((v) => ({
-            vehicle_id: v.vehicle_id,
-            line: v.line,
-            lat: v.lat,
-            lon: v.lon,
-            bearing: null,
-            state: 'MOVING',
-          })),
-          flags: [],
-        },
-        { slideMs: 10_000 / speedRef.current },
-      );
-    }
+    pushVehicles(frame.vehicles, frame.ms);
   });
 
   const goLive = useEffectEvent(() => {
@@ -214,7 +217,17 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
 
   useEffect(() => {
     playerRef.current?.setSpeed(speed);
-  }, [speed]);
+    // Re-push so map slideMs / paint pick up the new speed immediately (play or pause).
+    if (map && (vehicles.length > 0 || honesty != null)) {
+      pushVehicles(vehicles, valueMs);
+    }
+  }, [speed, map]);
+
+  // Map may finish init after the first seek — push the current frame once it exists.
+  useEffect(() => {
+    if (!map || clockT == null) return;
+    pushVehicles(vehicles, valueMs);
+  }, [map, clockT]);
 
   useEffect(() => {
     if (!index) return;
@@ -250,11 +263,21 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
   const seekCommit = (ms: number) => {
     draggingRef.current = false;
     if (!index) return;
+    const first = parseIsoMs(index.first_ts);
+    const last = parseIsoMs(index.last_ts);
     let target = snapTo5Min(ms);
+    // Snap the handle onto the recorded range only (no invented frames).
+    if (Number.isFinite(first) && target < first) target = snapTo5Min(first);
+    if (Number.isFinite(last) && target > last) {
+      goLive();
+      return;
+    }
     if (isInsideGap(target, index.gaps)) {
       const skipped = skipGapForward(target, index.gaps, index.last_ts);
       if (skipped == null) {
-        goLive();
+        setHonesty('No recording for this time');
+        setVehicles([]);
+        pushVehicles([], target);
         return;
       }
       target = skipped;
@@ -294,9 +317,11 @@ export function useRewind({ clock, map }: UseRewindArgs): UseRewindResult {
   };
 
   const setSpeed = (s: ReplaySpeed) => {
+    speedRef.current = s;
     setSpeedState(s);
     clock.set({ x: s });
     playerRef.current?.setSpeed(s);
+    pushVehicles(vehicles, valueMs);
   };
 
   const badge =
